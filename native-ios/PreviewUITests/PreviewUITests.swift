@@ -1,55 +1,62 @@
 import XCTest
 
 final class PreviewUITests: XCTestCase {
-    override func setUpWithError() throws {
-        continueAfterFailure = false
-    }
+    override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
-    func testPreviewScreensAndNewExpense() {
+    func testOriginalNavigationAndSaveExpense() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY"]
         app.launch()
-
-        let overview = app.tabBars.buttons["Overview"]
-        XCTAssertTrue(overview.waitForExistence(timeout: 15))
-        let balance = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
-        XCTAssertTrue(balance.waitForExistence(timeout: 5))
-        let originalBalance = balance.label
-        capture("01-overview")
-
-        app.tabBars.buttons["Activity"].tap()
-        XCTAssertTrue(app.navigationBars["Transactions"].waitForExistence(timeout: 5))
-        capture("02-activity")
+        let home = app.tabBars.buttons["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15))
+        let total = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let startingBalance = total.label
+        XCTAssertTrue(app.staticTexts["Quick Shortcuts"].exists)
+        capture("01-dashboard")
 
         app.tabBars.buttons["Accounts"].tap()
-        XCTAssertTrue(app.navigationBars["Accounts"].waitForExistence(timeout: 5))
-        capture("03-accounts")
+        XCTAssertTrue(app.tabBars.buttons["Accounts"].isSelected)
+        capture("02-accounts")
+        app.tabBars.buttons["Stats"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Stats"].isSelected)
+        capture("03-stats")
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].isSelected)
+        capture("04-settings")
 
-        app.tabBars.buttons["Budget"].tap()
-        XCTAssertTrue(app.navigationBars["Budget"].waitForExistence(timeout: 5))
-        capture("04-budget")
-
-        overview.tap()
-        app.buttons["New transaction"].tap()
-        let title = app.textFields["Description"]
+        home.tap()
+        app.tabBars.buttons["Add"].tap()
         let amount = app.textFields["Amount (MYR)"]
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        capture("05-new-transaction")
+        XCTAssertTrue(amount.waitForExistence(timeout: 8))
+        capture("05-detailed-expense")
+        app.buttons["Income"].tap()
+        capture("06-income")
+        app.buttons["Transfer"].tap()
+        capture("07-transfer")
+        app.buttons["Expense"].tap()
 
-        let uniqueTitle = "Simulator coffee " + UUID().uuidString.prefix(8)
-        title.tap()
-        title.typeText(uniqueTitle)
+        let unique = "Simulator coffee " + String(UUID().uuidString.prefix(8))
+        app.textFields["Description"].tap()
+        app.textFields["Description"].typeText(unique)
         amount.tap()
         amount.typeText("10")
-        app.buttons["Save"].tap()
+        app.buttons["Save Transaction"].tap()
+        XCTAssertTrue(total.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(total.label, startingBalance)
 
-        XCTAssertTrue(balance.waitForExistence(timeout: 5))
-        XCTAssertNotEqual(balance.label, originalBalance)
-        app.tabBars.buttons["Activity"].tap()
-        let result = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", uniqueTitle)).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 5))
-        capture("06-saved-expense")
+        app.buttons["View All"].tap()
+        XCTAssertTrue(app.navigationBars["All Transactions"].waitForExistence(timeout: 6))
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", unique)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        capture("08-ledger")
+        app.buttons["Day"].tap()
+        XCTAssertTrue(row.exists)
+        capture("09-day-filter")
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Edit Transaction"].waitForExistence(timeout: 5))
+        capture("10-edit-transaction")
     }
 
     @MainActor

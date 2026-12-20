@@ -1,0 +1,1044 @@
+import SwiftUI
+import Charts
+import UIKit
+
+struct PocketSecondaryAccount: Identifiable {
+    var id = UUID()
+    var name: String
+    var provider: String
+    var type: String
+    var bucket: String
+    var balance: Double
+    var liquid = true
+
+    static let sample: [Self] = [
+        .init(name: "Cash", provider: "Cash", type: "Cash", bucket: "Daily Use", balance: 0),
+        .init(name: "OCBC Bank", provider: "OCBC Bank", type: "Bank", bucket: "Daily Use", balance: 2125.10),
+        .init(name: "Bank Islam", provider: "Bank Islam", type: "Bank", bucket: "Savings", balance: 2530.10),
+        .init(name: "Daily wallet", provider: "Touch 'n Go eWallet", type: "Ewallet", bucket: "Daily Use", balance: 1234.40),
+        .init(name: "Investment", provider: "Investment", type: "Investment", bucket: "Investment", balance: 6100, liquid: false)
+    ]
+
+    var icon: String {
+        switch type {
+        case "Cash": "banknote"
+        case "Ewallet": "wallet.bifold"
+        case "Investment": "chart.line.uptrend.xyaxis"
+        default: "building.columns"
+        }
+    }
+
+    var hue: Color {
+        switch provider {
+        case "Cash": .orange
+        case "OCBC Bank": .red
+        case "Bank Islam": .pink
+        case "Touch 'n Go eWallet": .cyan
+        default: SecondaryPalette.indigo
+        }
+    }
+}
+
+struct PocketSecondaryEntry: Identifiable {
+    var id = UUID()
+    var date: Date
+    var category: String
+    var amount: Double
+    var isIncome: Bool
+
+    static let sample: [Self] = {
+        let start = Calendar.current.dateInterval(of: .month, for: .now)?.start ?? .now
+        let demo: [(Int, String, Double, Bool)] = [
+            (0, "Business", 4800, true), (2, "Food", 28.90, false),
+            (3, "Transport", 14, false), (5, "Bills", 285, false),
+            (5, "Misc", 25, false), (8, "Food", 36, false)
+        ]
+        return demo.compactMap { day, category, amount, income in
+            Calendar.current.date(byAdding: .day, value: day, to: start).map {
+                Self(date: $0, category: category, amount: amount, isIncome: income)
+            }
+        }
+    }()
+}
+
+private enum SecondaryPalette {
+    static let indigo = Color(red: 0.26, green: 0.33, blue: 0.57)
+    static let ink = Color(red: 0.11, green: 0.23, blue: 0.32)
+    static let green = Color(red: 0.14, green: 0.52, blue: 0.38)
+    static let chart: [Color] = [indigo, .red, .blue, .purple, .gray, .orange]
+    static let buckets = ["Daily Use", "Savings", "Investment"]
+    static let types = ["Bank", "Ewallet", "Investment", "Cash"]
+}
+
+private struct SecondarySurface: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    var lavender = false
+
+    func body(content: Content) -> some View {
+        let color = scheme == .dark ? Color.white.opacity(0.075) :
+            (lavender ? Color(red: 0.966, green: 0.957, blue: 0.982) : Color.white)
+        return content
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color, in: RoundedRectangle(cornerRadius: 17))
+            .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(.primary.opacity(0.075)))
+    }
+}
+
+private extension View {
+    func pocketSecondaryCard(tint: Bool = false) -> some View {
+        modifier(SecondarySurface(lavender: tint))
+    }
+}
+
+private func secondaryMoney(_ amount: Double, _ currency: String) -> String {
+    currency + " " + amount.formatted(.number.precision(.fractionLength(2)))
+}
+
+private struct SecondaryIcon: View {
+    var name: String
+    var tint = SecondaryPalette.indigo
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 34, height: 34)
+            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct SecondaryHeading: View {
+    var title: String
+    var trailing: String? = nil
+    var action: () -> Void = {}
+    var body: some View {
+        HStack {
+            Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Spacer()
+            if let trailing { Button(trailing, action: action).buttonStyle(.glass) }
+        }
+    }
+}
+
+struct PocketAccountsScreen: View {
+    private var external: Binding<[PocketSecondaryAccount]>?
+    var currency: String
+    var lazyMode: Bool
+    @State private var local = PocketSecondaryAccount.sample
+    @State private var sheet: Route?
+    @State private var goals: [Double] = [10, 20, 70]
+    @State private var goalEnabled = true
+
+    init(accounts: Binding<[PocketSecondaryAccount]>? = nil, currency: String = "RM", lazyMode: Bool = false) {
+        external = accounts
+        self.currency = currency
+        self.lazyMode = lazyMode
+    }
+
+    private var accounts: Binding<[PocketSecondaryAccount]> { external ?? $local }
+    private var rows: [PocketSecondaryAccount] { accounts.wrappedValue }
+    @State private var filter = "All"
+    private let filters = [
+        (key: "All", title: "All accounts"), (key: "Bank", title: "Banks"),
+        (key: "Ewallet", title: "E-wallets"), (key: "Cash", title: "Cash"),
+        (key: "Investment", title: "Investments")
+    ]
+    private var visibleAccounts: [PocketSecondaryAccount] {
+        filter == "All" ? rows : rows.filter { $0.type.caseInsensitiveCompare(filter) == .orderedSame }
+    }
+    private func newAccount() {
+        sheet = .edit(.init(name: "", provider: "Maybank", type: "Bank", bucket: "Daily Use", balance: 0))
+    }
+    private var total: Double { rows.reduce(0) { $0 + $1.balance } }
+    private var liquid: Double { rows.filter(\.liquid).reduce(0) { $0 + $1.balance } }
+    private enum Route: Identifiable {
+        case edit(PocketSecondaryAccount), goals, bucket(String)
+        var id: String {
+            switch self {
+            case .edit(let a): a.id.uuidString
+            case .goals: "goals"
+            case .bucket(let b): b
+            }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 13) {
+                SecondaryHeading(title: lazyMode ? "Assets" : "Accounts")
+                summary
+                allocation
+                if lazyMode {
+                    ForEach(SecondaryPalette.buckets, id: \.self) { name in
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Text(name).font(.headline)
+                                Spacer()
+                                Text(share(name).formatted(.percent.precision(.fractionLength(0))))
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                            Text(secondaryMoney(balance(name), currency)).font(.title3.bold())
+                            Button("View Details") { sheet = .bucket(name) }.buttonStyle(.glass)
+                        }.pocketSecondaryCard()
+                    }
+                } else {
+                    HStack {
+                        Text("Your Accounts").font(.headline)
+                        Spacer()
+                        Button("Add Account", systemImage: "plus", action: newAccount)
+                            .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.glass)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(filters, id: \.key) { item in
+                                Button(item.title) { filter = item.key }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.glass)
+                                    .foregroundStyle(filter == item.key ? SecondaryPalette.indigo : .secondary)
+                                    .accessibilityAddTraits(filter == item.key ? [.isSelected] : [])
+                            }
+                        }
+                    }
+                    if visibleAccounts.isEmpty {
+                        Text(rows.isEmpty ? "No accounts yet. Select Add Account to get started." : "No accounts in this category yet.")
+                            .font(.subheadline).foregroundStyle(.secondary).pocketSecondaryCard()
+                    }
+                    ForEach(visibleAccounts) { account in
+                        Button { sheet = .edit(account) } label: { accountRow(account) }
+                            .buttonStyle(.plain)
+                    }
+                }
+            }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
+        }
+        .sheet(item: $sheet) { route in
+            switch route {
+            case .edit(let account):
+                SecondaryAccountEditor(account: account, exists: rows.contains { $0.id == account.id }) { result in
+                    if let index = accounts.wrappedValue.firstIndex(where: { $0.id == result.id }) {
+                        accounts.wrappedValue[index] = result
+                    } else {
+                        accounts.wrappedValue.append(result)
+                    }
+                }
+            case .goals:
+                SecondaryGoalsEditor(goals: $goals, enabled: $goalEnabled, shares: SecondaryPalette.buckets.map { share($0) })
+            case .bucket(let bucket):
+                SecondarySheet(title: bucket) {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            let matches = rows.filter { $0.bucket == bucket }
+                            if matches.isEmpty { Text("No account in this bucket yet.").foregroundStyle(.secondary) }
+                            ForEach(matches) { accountRow($0) }
+                        }.padding()
+                    }
+                }
+            }
+        }
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Total Assets").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                SecondaryIcon(name: "wallet.bifold.fill", tint: .blue)
+            }
+            Text(secondaryMoney(total, currency)).font(.system(.title, design: .default, weight: .bold))
+            Text("Across all linked accounts").font(.caption).foregroundStyle(.secondary)
+            ProgressView(value: total > 0 ? min(1, max(0, liquid / total)) : 0)
+                .tint(SecondaryPalette.indigo)
+            HStack(spacing: 8) {
+                summaryCell("Liquid", secondaryMoney(liquid, currency))
+                summaryCell("Accounts", "\(rows.count) Account(s)")
+            }
+        }
+        .padding(15)
+        .background(.blue.opacity(0.065), in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.blue.opacity(0.075)))
+    }
+
+    private func summaryCell(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(9)
+            .background(Color(uiColor: .systemBackground).opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var allocation: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                SecondaryIcon(name: "chart.pie")
+                Text("Asset Allocation").font(.subheadline.weight(.bold))
+                Spacer()
+                Button("Set Goals") { sheet = .goals }.font(.caption).buttonStyle(.glass)
+            }
+            Text("Actual vs target allocation by category").font(.caption).foregroundStyle(.secondary)
+            ForEach(Array(SecondaryPalette.buckets.enumerated()), id: \.offset) { item in
+                let actual = share(item.element)
+                let target = goals[item.offset] / 100
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(item.element).bold()
+                        Spacer()
+                        Text(goalEnabled ? actual.formatted(.percent.precision(.fractionLength(0))) + " / " + target.formatted(.percent.precision(.fractionLength(0))) :
+                                actual.formatted(.percent.precision(.fractionLength(0))))
+                    }.font(.caption)
+                    ProgressView(value: min(1, max(0, actual))).tint(SecondaryPalette.chart[item.offset])
+                }
+            }
+            if goalEnabled && total > 0 {
+                let differences = Array(SecondaryPalette.buckets.enumerated()).filter { abs(share($0.element) * 100 - goals[$0.offset]) >= 4 }
+                if !differences.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Allocation deviation").font(.caption.bold())
+                        ForEach(differences, id: \.offset) { item in
+                            let delta = share(item.element) * 100 - goals[item.offset]
+                            Text(item.element + ": " + abs(delta).formatted(.number.precision(.fractionLength(1))) + "% " + (delta >= 0 ? "above" : "below") + " target")
+                                .font(.caption2)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(9)
+                        .background(.pink.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                }
+            }
+        }.pocketSecondaryCard(tint: true)
+    }
+
+    private func balance(_ bucket: String) -> Double { rows.filter { $0.bucket == bucket }.reduce(0) { $0 + $1.balance } }
+    private func share(_ bucket: String) -> Double { total > 0 ? balance(bucket) / total : 0 }
+
+    private func accountRow(_ account: PocketSecondaryAccount) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            SecondaryIcon(name: account.icon, tint: account.hue)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(account.name).font(.subheadline.bold())
+                Text(account.provider).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Text(account.type).foregroundStyle(SecondaryPalette.indigo)
+                    if account.liquid { Text("Liquid").foregroundStyle(SecondaryPalette.green) }
+                }.font(.caption2.weight(.medium))
+                Text(account.bucket).font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 7) {
+                Text(secondaryMoney(account.balance, currency)).font(.caption.bold())
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+            }
+        }.pocketSecondaryCard()
+    }
+}
+
+private struct SecondarySheet<Content: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        NavigationStack {
+            content
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+                    }
+                }
+        }
+    }
+}
+
+private struct SecondaryAccountEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var account: PocketSecondaryAccount
+    var exists: Bool
+    var onSave: (PocketSecondaryAccount) -> Void
+    @State private var amount = ""
+    private let providers = ["Maybank", "CIMB Bank", "Public Bank", "RHB Bank", "Hong Leong Bank", "AmBank", "Bank Islam", "OCBC Bank"]
+    private var candidates: [String] {
+        switch account.type {
+        case "Cash": ["Cash"]
+        case "Ewallet": ["Touch 'n Go eWallet", "Boost", "GrabPay", "ShopeePay", "Other"]
+        case "Investment": ["Investment", "StashAway", "ASNB", "Other"]
+        default: providers + ["Other"]
+        }
+    }
+    var body: some View {
+        SecondarySheet(title: exists ? "Edit Account" : "Add Account") {
+            Form {
+                Picker("Type", selection: $account.type) {
+                    ForEach(SecondaryPalette.types, id: \.self) { Text($0) }
+                }.pickerStyle(.segmented).onChange(of: account.type) {
+                    account.provider = candidates.first ?? ""
+                    account.liquid = account.type != "Investment"
+                }
+                Section(account.type == "Bank" ? "Malaysia Provider" : "Provider") {
+                    ForEach(candidates, id: \.self) { provider in
+                        Button {
+                            account.provider = provider
+                        } label: {
+                            HStack(spacing: 10) {
+                                SecondaryIcon(name: account.icon, tint: provider == account.provider ? SecondaryPalette.indigo : .secondary)
+                                Text(provider).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: account.provider == provider ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(SecondaryPalette.indigo)
+                            }
+                        }.buttonStyle(.plain)
+                    }
+                }
+                Section {
+                    TextField("Account Name", text: $account.name)
+                    TextField("Balance", text: $amount).keyboardType(.decimalPad)
+                    Picker("Allocation Tag", selection: $account.bucket) {
+                        ForEach(SecondaryPalette.buckets, id: \.self) { Text($0) }
+                    }
+                    Toggle("Liquid asset", isOn: $account.liquid)
+                }
+                Button("Save Account") {
+                    account.balance = parsedAmount ?? 0
+                    onSave(account)
+                    dismiss()
+                }.frame(maxWidth: .infinity)
+                    .buttonStyle(.glassProminent)
+                    .tint(SecondaryPalette.indigo)
+                    .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!amount.isEmpty && parsedAmount == nil))
+            }
+            .onAppear {
+                if exists { amount = account.balance.formatted(.number.grouping(.never).precision(.fractionLength(2))) }
+            }
+        }
+    }
+
+    private var parsedAmount: Double? { try? Double(amount, format: .number) }
+}
+
+private struct SecondaryGoalsEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var goals: [Double]
+    @Binding var enabled: Bool
+    var shares: [Double]
+    @State private var draft: [Double] = [10, 20, 70]
+    @State private var active = true
+    private let presets = [("Conservative", [20.0, 60.0, 20.0]), ("Balanced", [30.0, 40.0, 30.0]), ("Aggressive", [10.0, 20.0, 70.0])]
+    private var total: Double { draft.reduce(0, +) }
+
+    var body: some View {
+        SecondarySheet(title: "Asset Allocation Goals") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    Toggle("Enable Allocation Goal", isOn: $active)
+                    HStack {
+                        ForEach(presets, id: \.0) { preset in
+                            Button(preset.0) { draft = preset.1 }
+                                .font(.caption.weight(.medium))
+                                .buttonStyle(.glass)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    ForEach(SecondaryPalette.buckets.indices, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(SecondaryPalette.buckets[index] + " (%)").font(.caption)
+                            TextField("0", value: $draft[index], format: .number)
+                                .textFieldStyle(.roundedBorder).keyboardType(.decimalPad)
+                        }
+                    }
+                    Text("Total: " + total.formatted(.number.precision(.fractionLength(1))) + "%")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(abs(total - 100) < 0.01 ? SecondaryPalette.green : .red)
+                    Text("Must total exactly 100%").font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text("Current vs Target").font(.headline)
+                        ForEach(SecondaryPalette.buckets.indices, id: \.self) { index in
+                            HStack {
+                                Text(SecondaryPalette.buckets[index])
+                                Spacer()
+                                Text(shares[index].formatted(.percent.precision(.fractionLength(1))) + " / " + (draft[index] / 100).formatted(.percent))
+                            }.font(.caption)
+                            ProgressView(value: min(1, max(0, shares[index]))).tint(SecondaryPalette.indigo)
+                        }
+                    }.pocketSecondaryCard()
+                    Button("Save Goals") {
+                        goals = draft
+                        enabled = active
+                        dismiss()
+                    }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
+                        .disabled(abs(total - 100) >= 0.01 || draft.contains { !(0...100).contains($0) })
+                }.padding(20)
+            }
+            .onAppear { draft = goals; active = enabled }
+        }
+    }
+}
+
+
+struct PocketStatsScreen: View {
+    var entries: [PocketSecondaryEntry] = PocketSecondaryEntry.sample
+    var currency = "RM"
+    var budget: Double = 500
+    var onBack: (() -> Void)? = nil
+    @State private var month = Calendar.current.dateInterval(of: .month, for: .now)?.start ?? .now
+    @State private var day: Date? = nil
+    @State private var showMonths = false
+    @State private var monthly = false
+
+    private struct Slice: Identifiable {
+        var category: String
+        var total: Double
+        var id: String { category }
+    }
+
+    private var selectedEntries: [PocketSecondaryEntry] { entries.filter { Calendar.current.isDate($0.date, equalTo: month, toGranularity: .month) } }
+    private var expense: Double { selectedEntries.filter { !$0.isIncome }.reduce(0) { $0 + abs($1.amount) } }
+    private var groups: [Slice] {
+        Dictionary(grouping: selectedEntries.filter { !$0.isIncome }, by: \.category)
+            .map { Slice(category: $0.key, total: $0.value.reduce(0) { $0 + abs($1.amount) }) }
+            .filter { $0.total > 0 }
+            .sorted { $0.total == $1.total ? $0.category < $1.category : $0.total > $1.total }
+    }
+    private var ratio: Double { budget > 0 ? expense / budget : 0 }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                SecondaryHeading(title: "Analytics", trailing: onBack == nil ? nil : "Back") { onBack?() }
+                HStack {
+                    Button { advance(-1) } label: { Image(systemName: "chevron.left") }
+                        .buttonStyle(.glass).accessibilityLabel("Previous month")
+                    Spacer()
+                    Button(month.formatted(.dateTime.month(.wide).year())) { showMonths = true }
+                        .buttonStyle(.plain).font(.subheadline.bold())
+                    Spacer()
+                    Button { advance(1) } label: { Image(systemName: "chevron.right") }
+                        .buttonStyle(.glass).accessibilityLabel("Next month")
+                }.pocketSecondaryCard()
+                budgetCard
+                spendingCard
+                calendarCard
+                investmentCard
+                Label("Export PDF Report", systemImage: "arrow.down.doc")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .pocketSecondaryCard()
+                    .accessibilityHint("PDF export is unavailable in this preview")
+            }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 24)
+        }
+        .sheet(isPresented: $showMonths) {
+            SecondarySheet(title: "Select Month") {
+                Form {
+                    DatePicker("Report month", selection: $month, displayedComponents: .date).datePickerStyle(.graphical)
+                    Button("Use This Month") { day = nil; showMonths = false }
+                        .frame(maxWidth: .infinity)
+                        .buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
+                }
+            }
+        }
+    }
+
+    private var budgetCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Monthly Budget").font(.headline)
+            ZStack {
+                Circle().stroke(.primary.opacity(0.075), lineWidth: 20)
+                Circle().trim(from: 0, to: min(1, max(0, ratio)))
+                    .stroke(ratio >= 1 ? .red : SecondaryPalette.indigo, style: StrokeStyle(lineWidth: 20, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                VStack(spacing: 2) {
+                    Text(budget > 0 ? ratio.formatted(.percent.precision(.fractionLength(0))) : "-").font(.title3.bold())
+                    Text("Used").font(.caption2).foregroundStyle(.secondary)
+                }
+            }.frame(width: 119, height: 119)
+                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                .accessibilityElement(children: .combine)
+            Text(budget > 0 ? "\(secondaryMoney(expense, currency)) / \(secondaryMoney(budget, currency))" : "No monthly budget set")
+                .font(.caption.weight(.semibold)).frame(maxWidth: .infinity)
+            if ratio > 1 {
+                Label("Budget exceeded by \(secondaryMoney(expense - budget, currency))", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.yellow.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }.pocketSecondaryCard(tint: true)
+    }
+
+    private var spendingCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Spending by Category").font(.headline)
+            if groups.isEmpty {
+                ContentUnavailableView("No expenses this month", systemImage: "chart.pie").frame(minHeight: 135)
+            } else {
+                ZStack {
+                    Chart(Array(groups.enumerated()), id: \.offset) { item in
+                        SectorMark(angle: .value("Spending", item.element.total),
+                                   innerRadius: .ratio(0.61), angularInset: 1.4)
+                            .foregroundStyle(SecondaryPalette.chart[item.offset % SecondaryPalette.chart.count])
+                    }.frame(height: 148).accessibilityHidden(true)
+                    VStack(spacing: 3) {
+                        Text("Total").font(.caption2).foregroundStyle(.secondary)
+                        Text(secondaryMoney(expense, currency)).font(.caption.bold())
+                    }
+                }.padding(.vertical, 3)
+                ForEach(Array(groups.enumerated()), id: \.offset) { item in
+                    VStack(spacing: 4) {
+                        HStack(spacing: 6) {
+                            Circle().fill(SecondaryPalette.chart[item.offset % SecondaryPalette.chart.count]).frame(width: 7, height: 7)
+                            Text(item.element.category).fontWeight(.semibold)
+                            Spacer()
+                            Text(secondaryMoney(item.element.total, currency)).fontWeight(.semibold)
+                            Text((item.element.total / expense).formatted(.percent.precision(.fractionLength(1)))).foregroundStyle(.secondary)
+                        }.font(.caption)
+                        ProgressView(value: item.element.total / expense).tint(SecondaryPalette.chart[item.offset % SecondaryPalette.chart.count])
+                    }.padding(8).background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }.pocketSecondaryCard(tint: true)
+    }
+
+    private var monthDays: [Date] {
+        let calendar = Calendar.current
+        guard let interval = calendar.dateInterval(of: .month, for: month),
+              let days = calendar.range(of: .day, in: .month, for: month) else { return [] }
+        return days.compactMap { calendar.date(byAdding: .day, value: $0 - 1, to: interval.start) }
+    }
+
+    private var calendarCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Cash Flow Calendar", systemImage: "calendar").font(.headline)
+            let calendar = Calendar.current
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 1), count: 7)
+            let offset = monthDays.first.map { calendar.component(.weekday, from: $0) - 1 } ?? 0
+            LazyVGrid(columns: columns, spacing: 5) {
+                ForEach(Array(calendar.veryShortStandaloneWeekdaySymbols.enumerated()), id: \.offset) { value in
+                    Text(value.element).font(.caption2.bold()).foregroundStyle(.secondary)
+                }
+                ForEach(0..<offset, id: \.self) { _ in Color.clear.frame(height: 27) }
+                ForEach(monthDays, id: \.self) { date in
+                    let net = daily(date).reduce(0) { $0 + ($1.isIncome ? abs($1.amount) : -abs($1.amount)) }
+                    Button { day = date } label: {
+                        VStack(spacing: 2) {
+                            Text(date.formatted(.dateTime.day())).font(.caption2.weight(.semibold))
+                            Circle().fill(net == 0 ? .clear : (net > 0 ? SecondaryPalette.green : .red)).frame(width: 4, height: 4)
+                        }.frame(maxWidth: .infinity).frame(minHeight: 32)
+                            .background(day == date ? SecondaryPalette.indigo.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel(date.formatted(.dateTime.month().day()))
+                        .accessibilityValue(net == 0 ? "No net change" : secondaryMoney(net, currency))
+                }
+            }
+            if let day {
+                let items = daily(day)
+                let income = items.filter(\.isIncome).reduce(0) { $0 + abs($1.amount) }
+                let out = items.filter { !$0.isIncome }.reduce(0) { $0 + abs($1.amount) }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Day \(day.formatted(.dateTime.day())) details").font(.caption.bold())
+                    dayLine("Income", income, color: SecondaryPalette.green)
+                    dayLine("Expense", out, color: .red)
+                    dayLine("Net", income - out, color: .primary)
+                }.padding(9).background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }.pocketSecondaryCard(tint: true)
+    }
+
+    private func dayLine(_ title: String, _ amount: Double, color: Color) -> some View {
+        HStack { Text(title); Spacer(); Text(secondaryMoney(amount, currency)).foregroundStyle(color) }.font(.caption2)
+    }
+
+    private var investmentCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Investment Performance", systemImage: "chart.line.uptrend.xyaxis").font(.headline)
+            Picker("Investment period", selection: $monthly) {
+                Text("Daily").tag(false)
+                Text("Monthly").tag(true)
+            }.pickerStyle(.segmented)
+            Text("No investment P/L data").font(.subheadline).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 105)
+        }.pocketSecondaryCard(tint: true)
+    }
+
+    private func daily(_ date: Date) -> [PocketSecondaryEntry] {
+        selectedEntries.filter { Calendar.current.isDate($0.date, inSameDayAs: date) }
+    }
+
+    private func advance(_ direction: Int) {
+        guard let start = Calendar.current.dateInterval(of: .month, for: month)?.start,
+              let next = Calendar.current.date(byAdding: .month, value: direction, to: start) else { return }
+        month = next
+        day = nil
+    }
+}
+
+
+struct PocketSettingsScreen: View {
+    var currency = "RM"
+    var onDarkMode: ((Bool) -> Void)? = nil
+    var onMode: ((Bool) -> Void)? = nil
+    var onBudget: ((Double) -> Void)? = nil
+    var onBack: (() -> Void)? = nil
+
+    @State private var displayName = "Smart Pocket"
+    @State private var dark = false
+    @State private var lazy = false
+    @State private var monthlyBudget = 500.0
+    @State private var budgetDraft = ""
+    @State private var showBudget = false
+    @State private var notice: String? = nil
+    @State private var path: Route?
+    @State private var categories = SecondaryCategory.sample
+    @State private var recurring: [SecondaryRecurring] = []
+
+    private enum Route: String, Identifiable {
+        case profile = "Edit Profile", categories = "Manage Categories"
+        case recurring = "Recurring Transactions", mode = "Operating Mode"
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                SecondaryHeading(title: "Settings", trailing: onBack == nil ? nil : "Back") { onBack?() }
+                Button { path = .profile } label: {
+                    HStack(spacing: 12) {
+                        SecondaryIcon(name: "person.crop.circle.fill")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(displayName).font(.headline)
+                            Text("Preview account").font(.caption).foregroundStyle(.secondary)
+                            Text(lazy ? "Lazy Mode" : "Detailed Mode").font(.caption2.weight(.semibold))
+                                .foregroundStyle(SecondaryPalette.indigo)
+                        }
+                        Spacer()
+                        Image(systemName: "pencil").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    }.pocketSecondaryCard(tint: true)
+                }.buttonStyle(.plain)
+                section("Account Settings") {
+                    row("Change Email", "envelope", unavailable: true)
+                    Divider()
+                    row("Change Password", "lock", unavailable: true)
+                    Divider()
+                    row("Biometric Authentication", "lock.shield", detail: "Requires a signed build", unavailable: true)
+                }
+                section("Customize Settings") {
+                    row("Manage Categories", "square.grid.2x2", route: .categories)
+                    Divider()
+                    row("Monthly Budget", "creditcard", detail: secondaryMoney(monthlyBudget, currency)) {
+                        budgetDraft = monthlyBudget.formatted(.number.grouping(.never).precision(.fractionLength(2)))
+                        showBudget = true
+                    }
+                    Divider()
+                    row("Recurring Transactions", "repeat", route: .recurring)
+                }
+                section("App Settings") {
+                    row("Operating Mode", "slider.horizontal.3", detail: lazy ? "Lazy Mode" : "Detailed Mode", route: .mode)
+                    Divider()
+                    Toggle(isOn: $dark) {
+                        HStack {
+                            SecondaryIcon(name: "moon")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Dark Mode").font(.subheadline.weight(.semibold))
+                                Text("Switch the app to a darker appearance.").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.tint(SecondaryPalette.indigo).onChange(of: dark) { onDarkMode?(dark) }
+                }
+                section("Backup & Sync") {
+                    row("Cloud Backup Now", "icloud.and.arrow.up", unavailable: true)
+                    Divider()
+                    row("Export JSON Backup", "arrow.down.document", unavailable: true)
+                    Divider()
+                    row("Restore Latest Cloud Backup", "icloud.and.arrow.down", unavailable: true)
+                    Divider()
+                    row("Restore From JSON File", "arrow.up.document", unavailable: true)
+                }
+                section("Account actions") {
+                    row("Reset All Data", "trash", unavailable: true)
+                    Divider()
+                    row("Logout", "rectangle.portrait.and.arrow.right", unavailable: true)
+                }
+            }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
+        }
+        .preferredColorScheme(onDarkMode == nil && dark ? .dark : nil)
+        .alert("Unavailable in Preview", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("OK") { notice = nil }
+        } message: { Text(notice ?? "") }
+        .alert("Monthly Budget", isPresented: $showBudget) {
+            TextField("Monthly Budget", text: $budgetDraft).keyboardType(.decimalPad)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                guard let value = parsedBudget else { return }
+                monthlyBudget = value
+                onBudget?(value)
+            }.disabled(parsedBudget == nil)
+        } message: {
+            Text("Enter your monthly spending budget in \(currency).")
+        }
+        .sheet(item: $path) { route in
+            switch route {
+            case .profile:
+                SecondaryProfileEditor(name: $displayName)
+            case .categories:
+                SecondaryCategoriesEditor(categories: $categories)
+            case .recurring:
+                SecondaryRecurringEditor(items: $recurring, currency: currency)
+            case .mode:
+                SecondaryModeEditor(lazy: $lazy, onChange: onMode)
+            }
+        }
+    }
+
+    private var parsedBudget: Double? {
+        guard let value = try? Double(budgetDraft, format: .number), value.isFinite, value >= 0 else { return nil }
+        return value
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 6, content: content).pocketSecondaryCard()
+        }
+    }
+
+    private func row(_ title: String, _ icon: String, detail: String? = nil, route: Route? = nil, unavailable: Bool = false, action: (() -> Void)? = nil) -> some View {
+        Button {
+            if unavailable {
+                notice = "\(title) is not connected in this simulator preview. No account, device, cloud or backup data was changed."
+            } else if let action {
+                action()
+            } else {
+                path = route
+            }
+        } label: {
+            HStack(spacing: 10) {
+                SecondaryIcon(name: icon)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.subheadline.weight(.medium))
+                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                }.foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }.frame(minHeight: 41).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
+private struct SecondaryProfileEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var name: String
+    @State private var draft = ""
+
+    var body: some View {
+        SecondarySheet(title: "Edit Profile") {
+            Form {
+                TextField("Display Name", text: $draft).textContentType(.nickname)
+                Button("Save") {
+                    name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    dismiss()
+                }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.onAppear { draft = name }
+        }
+    }
+}
+
+private struct SecondaryCategory: Identifiable {
+    var id = UUID()
+    var name: String
+    var type: String
+    var icon: String
+    static let sample: [Self] = [
+        .init(name: "Bills", type: "Expense", icon: "building.columns"),
+        .init(name: "Business", type: "Income", icon: "briefcase.fill"),
+        .init(name: "Education", type: "Expense", icon: "graduationcap.fill"),
+        .init(name: "Food", type: "Expense", icon: "fork.knife")
+    ]
+}
+
+private struct SecondaryCategoriesEditor: View {
+    @Binding var categories: [SecondaryCategory]
+    @State private var draft = SecondaryCategory(name: "", type: "Expense", icon: "tag")
+    @State private var editing = false
+    private let icons = ["tag", "fork.knife", "tram.fill", "cart.fill", "graduationcap.fill", "briefcase.fill", "building.columns"]
+
+    var body: some View {
+        SecondarySheet(title: "Manage Categories") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Category icons will be used by shortcuts automatically.")
+                        .font(.caption).pocketSecondaryCard(tint: true)
+                    VStack(alignment: .leading, spacing: 9) {
+                        TextField("Category Name", text: $draft.name).textFieldStyle(.roundedBorder)
+                        Picker("Type", selection: $draft.type) {
+                            Text("Expense").tag("Expense")
+                            Text("Income").tag("Income")
+                        }
+                        Picker("Icon", selection: $draft.icon) {
+                            ForEach(icons, id: \.self) { icon in Image(systemName: icon).tag(icon) }
+                        }.pickerStyle(.navigationLink)
+                        HStack {
+                            Button(editing ? "Save Category" : "Add Category") { save() }
+                                .buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
+                                .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button("Clear") { reset() }.buttonStyle(.glass)
+                        }
+                    }.pocketSecondaryCard()
+                    ForEach(categories) { category in
+                        HStack {
+                            SecondaryIcon(name: category.icon)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(category.name).font(.subheadline.bold())
+                                Text(category.type.uppercased()).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Edit \(category.name)", systemImage: "pencil") {
+                                draft = category; editing = true
+                            }.labelStyle(.iconOnly).buttonStyle(.glass)
+                        }.pocketSecondaryCard()
+                    }
+                }.padding(18)
+            }
+        }
+    }
+
+    private func save() {
+        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let index = categories.firstIndex(where: { $0.id == draft.id }) {
+            categories[index] = draft
+        } else {
+            categories.append(draft)
+        }
+        reset()
+    }
+
+    private func reset() {
+        draft = .init(name: "", type: "Expense", icon: "tag")
+        editing = false
+    }
+}
+
+private struct SecondaryRecurring: Identifiable {
+    var id = UUID()
+    var name = ""
+    var type = "Expense"
+    var amount = 0.0
+    var cadence = "Monthly"
+    var next = Date.now
+}
+
+private struct SecondaryRecurringEditor: View {
+    @Binding var items: [SecondaryRecurring]
+    var currency: String
+    @State private var edit: SecondaryRecurring?
+
+    var body: some View {
+        SecondarySheet(title: "Recurring Transactions") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if items.isEmpty {
+                        ContentUnavailableView("No recurring transactions", systemImage: "repeat")
+                    }
+                    ForEach(items) { item in
+                        Button { edit = item } label: {
+                            HStack {
+                                SecondaryIcon(name: "repeat")
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.name).font(.subheadline.bold())
+                                    Text(item.type.uppercased()).font(.caption2).foregroundStyle(.secondary)
+                                    Text(item.cadence).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    Text(secondaryMoney(item.amount, currency)).font(.subheadline.bold())
+                                        .foregroundStyle(item.type == "Income" ? SecondaryPalette.green : .primary)
+                                    Text(item.next.formatted(.dateTime.month().day())).font(.caption2)
+                                }
+                            }.pocketSecondaryCard(tint: true)
+                        }.buttonStyle(.plain)
+                    }
+                    Button("Add Recurring Transaction", systemImage: "plus") { edit = .init() }
+                        .frame(maxWidth: .infinity).buttonStyle(.glass)
+                    Text("Preview only. Scheduled entries are not posted automatically.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(18)
+            }
+        }
+        .sheet(item: $edit) { item in
+            SecondaryRecurringForm(item: item, exists: items.contains { $0.id == item.id }) { result in
+                if let index = items.firstIndex(where: { $0.id == result.id }) { items[index] = result }
+                else { items.append(result) }
+                edit = nil
+            }
+        }
+    }
+}
+
+private struct SecondaryRecurringForm: View {
+    @State var item: SecondaryRecurring
+    var exists: Bool
+    var onSave: (SecondaryRecurring) -> Void
+
+    var body: some View {
+        SecondarySheet(title: exists ? "Edit Recurring Transaction" : "Add Recurring Transaction") {
+            Form {
+                TextField("Name", text: $item.name)
+                Picker("Type", selection: $item.type) {
+                    ForEach(["Expense", "Income", "Transfer"], id: \.self) { Text($0) }
+                }
+                TextField("Amount", value: $item.amount, format: .number).keyboardType(.decimalPad)
+                Picker("Repeat", selection: $item.cadence) {
+                    ForEach(["Daily", "Weekly", "Monthly", "Yearly"], id: \.self) { Text($0) }
+                }
+                DatePicker("Next occurrence", selection: $item.next, displayedComponents: .date)
+                Button("Save") { onSave(item) }.frame(maxWidth: .infinity)
+                    .buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
+                    .disabled(item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.amount.isFinite || item.amount <= 0)
+            }
+        }
+    }
+}
+
+private struct SecondaryModeEditor: View {
+    @Binding var lazy: Bool
+    var onChange: ((Bool) -> Void)?
+    @State private var proposed: Bool?
+
+    var body: some View {
+        SecondarySheet(title: "Operating Mode") {
+            VStack(alignment: .leading, spacing: 12) {
+                Label(lazy ? "Current: Lazy Mode" : "Current: Detailed Mode", systemImage: "slider.horizontal.3")
+                    .font(.subheadline.bold()).foregroundStyle(.white)
+                    .padding(13)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LinearGradient(colors: [.blue, .purple], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 13))
+                modeOption(true, title: "Lazy Mode", message: "Quick asset tracking with total balance only", icon: "bolt.fill")
+                modeOption(false, title: "Detailed Mode", message: "Manage individual accounts and allocation", icon: "rectangle.3.group")
+                Spacer()
+            }.padding(18)
+        }
+        .confirmationDialog("Confirm mode switch", isPresented: Binding(get: { proposed != nil }, set: { if !$0 { proposed = nil } }), titleVisibility: .visible) {
+            Button(proposed == true ? "Switch to Lazy Mode" : "Switch to Detailed Mode") {
+                if let proposed { lazy = proposed; onChange?(proposed) }
+                proposed = nil
+            }
+            Button("Cancel", role: .cancel) { proposed = nil }
+        }
+    }
+
+    private func modeOption(_ mode: Bool, title: String, message: String, icon: String) -> some View {
+        Button { if lazy != mode { proposed = mode } } label: {
+            HStack {
+                SecondaryIcon(name: icon)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.subheadline.bold())
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if lazy == mode {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(SecondaryPalette.indigo)
+                }
+            }.pocketSecondaryCard(tint: true)
+        }.buttonStyle(.plain)
+    }
+}
+
