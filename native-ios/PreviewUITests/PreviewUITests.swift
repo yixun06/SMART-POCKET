@@ -41,6 +41,9 @@ final class PreviewUITests: XCTestCase {
         amount.tap()
         amount.typeText("10")
         XCTAssertEqual(amount.value as? String, "10")
+        XCTAssertTrue(app.toolbars.buttons["Done"].waitForExistence(timeout: 5))
+        capture("11-amount-keyboard")
+        app.toolbars.buttons["Done"].tap()
         let description = app.textFields["Description"]
         if !description.isHittable { app.scrollViews.firstMatch.swipeUp() }
         description.tap()
@@ -63,6 +66,22 @@ final class PreviewUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.navigationBars["Edit Transaction"].waitForExistence(timeout: 5))
         capture("10-edit-transaction")
+    }
+
+    @MainActor
+    func testLazyEntryInDarkAppearance() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-smart-pocket-native-parity-lazy", "YES",
+                                "-smart-pocket-native-parity-dark", "YES"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        capture("12-dashboard-dark")
+        app.tabBars.buttons["Add"].tap()
+        XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 8))
+        app.buttons["5"].tap()
+        XCTAssertTrue(app.staticTexts["Amount (MYR)"].exists)
+        capture("13-lazy-entry-dark")
     }
 
     @MainActor

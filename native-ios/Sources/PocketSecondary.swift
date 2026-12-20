@@ -78,10 +78,10 @@ private struct SecondarySurface: ViewModifier {
         let color = scheme == .dark ? Color.white.opacity(0.075) :
             (lavender ? Color(red: 0.966, green: 0.957, blue: 0.982) : Color.white)
         return content
-            .padding(14)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(color, in: RoundedRectangle(cornerRadius: 17))
-            .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(.primary.opacity(0.075)))
+            .background(color, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.primary.opacity(0.075)))
     }
 }
 
@@ -245,7 +245,7 @@ struct PocketAccountsScreen: View {
                 Spacer()
                 SecondaryIcon(name: "wallet.bifold.fill", tint: .blue)
             }
-            Text(secondaryMoney(total, currency)).font(.system(.title, design: .default, weight: .bold))
+            Text(secondaryMoney(total, currency)).font(.system(.title, design: .default, weight: .bold)).monospacedDigit()
             Text("Across all linked accounts").font(.caption).foregroundStyle(.secondary)
             ProgressView(value: total > 0 ? min(1, max(0, liquid / total)) : 0)
                 .tint(SecondaryPalette.indigo)
@@ -821,7 +821,7 @@ struct PocketSettingsScreen: View {
                 }.foregroundStyle(.primary)
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            }.frame(minHeight: 41).contentShape(Rectangle())
+            }.frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }

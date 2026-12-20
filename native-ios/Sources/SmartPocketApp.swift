@@ -130,6 +130,7 @@ struct SmartPocketApp: App {
 }
 
 struct PocketTabs: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     enum Destination: String, Hashable { case home, accounts, add, stats, settings }
     enum Modal: Identifiable {
         case transaction(PocketEntry?)
@@ -302,7 +303,7 @@ struct PocketTabs: View {
 
                 VStack(alignment: .leading, spacing: 17) {
                     section("Quick Shortcuts", action: "Manage") { modal = .shortcuts }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 14) {
                         ForEach(Shortcut.examples) { shortcut in
                             Button {
                                 modal = .transaction(PocketEntry(title: shortcut.name, minorUnits: shortcut.amount, kind: shortcut.kind, account: .wallet, category: shortcut.category))
@@ -313,10 +314,12 @@ struct PocketTabs: View {
                                         .foregroundStyle(shortcut.category.foreground)
                                         .frame(width: 53, height: 53)
                                         .background(shortcut.category.tint, in: Circle())
-                                    Text(shortcut.name).font(.caption.weight(.semibold)).lineLimit(1)
-                                    Text(ringgit(shortcut.amount)).font(.caption2).foregroundStyle(PocketPalette.muted).lineLimit(1).minimumScaleFactor(0.75)
+                                    Text(shortcut.name).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                                    Text(ringgit(shortcut.amount)).font(.caption2).monospacedDigit().foregroundStyle(PocketPalette.muted).multilineTextAlignment(.center)
                                 }.frame(maxWidth: .infinity)
                             }.buttonStyle(.plain)
+                                .accessibilityLabel("\(shortcut.name), \(ringgit(shortcut.amount))")
+                                .accessibilityHint("Opens a transaction with this shortcut")
                         }
                     }
                 }
@@ -343,9 +346,9 @@ struct PocketTabs: View {
 
     private func section(_ title: String, action: String, onTap: @escaping () -> Void) -> some View {
         HStack {
-            Text(title).font(.headline)
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button(action, action: onTap).font(.subheadline.weight(.medium)).foregroundStyle(PocketPalette.blue)
+            Button(action, action: onTap).font(.subheadline.weight(.medium)).foregroundStyle(PocketPalette.blue).frame(minHeight: 44)
         }
     }
 
@@ -354,7 +357,7 @@ struct PocketTabs: View {
             Label(label, systemImage: icon).font(.caption.weight(.semibold))
                 .foregroundStyle(color).padding(.vertical, 5).padding(.horizontal, 8)
                 .background(tint.opacity(0.86), in: Capsule())
-            Text(ringgit(value)).font(.subheadline.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            Text(ringgit(value)).font(.subheadline.weight(.bold)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -456,6 +459,9 @@ private struct PocketLedger: View {
 
 private struct PocketTransactionSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private enum Field: Hashable { case amount, note }
+    @FocusState private var focusedField: Field?
     @State private var kind: EntryKind
     @State private var category: PocketCategory
     @State private var account: PocketAccount
@@ -508,6 +514,7 @@ private struct PocketTransactionSheet: View {
                             Text("RM").foregroundStyle(PocketPalette.ink)
                             TextField("0.00", text: $amount)
                                 .keyboardType(.decimalPad)
+                                .focused($focusedField, equals: .amount)
                                 .accessibilityLabel("Amount (MYR)")
                         }.font(.system(.largeTitle, weight: .bold)).monospacedDigit()
                         Divider()
@@ -519,7 +526,7 @@ private struct PocketTransactionSheet: View {
                                 Spacer()
                                 Button("Manage") { showingCategories = true }.font(.subheadline)
                             }
-                            HStack {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 12) {
                                 ForEach(kinds, id: \.self) { value in
                                     Button {
                                         category = value
@@ -551,6 +558,7 @@ private struct PocketTransactionSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         caption("NOTE")
                         TextField("What's this for?", text: $note, axis: .vertical)
+                            .focused($focusedField, equals: .note)
                             .accessibilityLabel("Description")
                             .lineLimit(1...3)
                             .padding(14)
@@ -568,6 +576,10 @@ private struct PocketTransactionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focusedField = nil }
                 }
             }
             .safeAreaInset(edge: .bottom) {
