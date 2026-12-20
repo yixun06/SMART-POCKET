@@ -197,7 +197,7 @@ struct PocketAccountsScreen: View {
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 14).frame(minHeight: 44)
                                     .background(filter == item.key ? SecondaryPalette.indigo.opacity(0.14) : Color.secondary.opacity(0.07), in: Capsule())
-                                    .foregroundStyle(filter == item.key ? SecondaryPalette.indigo : .primary)
+                                    .foregroundStyle(.primary)
                                     .accessibilityAddTraits(filter == item.key ? [.isSelected] : [])
                             }
                         }
@@ -221,7 +221,7 @@ struct PocketAccountsScreen: View {
         .sheet(item: $sheet) { route in
             switch route {
             case .edit(let account):
-                SecondaryAccountEditor(account: account, exists: rows.contains { $0.id == account.id }) { result in
+                SecondaryAccountEditor(account: account, exists: rows.contains { $0.id == account.id }, currency: currency) { result in
                     if let index = accounts.wrappedValue.firstIndex(where: { $0.id == result.id }) {
                         accounts.wrappedValue[index] = result
                     } else {
@@ -355,9 +355,14 @@ private struct SecondarySheet<Content: View>: View {
             content
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
+                .scrollDismissesKeyboard(.interactively)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+                    }
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
                     }
                 }
         }
@@ -368,6 +373,7 @@ private struct SecondaryAccountEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var account: PocketSecondaryAccount
     var exists: Bool
+    var currency: String
     var onSave: (PocketSecondaryAccount) -> Void
     @State private var amount = ""
     private let providers = ["Maybank", "CIMB Bank", "Public Bank", "RHB Bank", "Hong Leong Bank", "AmBank", "Bank Islam", "OCBC Bank"]
@@ -388,6 +394,17 @@ private struct SecondaryAccountEditor: View {
                     account.provider = candidates.first ?? ""
                     account.liquid = account.type != "Investment"
                 }
+                Section("Account Details") {
+                    TextField("Account Name", text: $account.name)
+                    HStack {
+                        Text(currency).foregroundStyle(.secondary)
+                        TextField("Balance", text: $amount).keyboardType(.decimalPad).monospacedDigit()
+                    }.font(.title3.weight(.semibold))
+                    Picker("Allocation Tag", selection: $account.bucket) {
+                        ForEach(SecondaryPalette.buckets, id: \.self) { Text($0) }
+                    }
+                    Toggle("Liquid asset", isOn: $account.liquid)
+                }
                 Section(account.type == "Bank" ? "Malaysia Provider" : "Provider") {
                     ForEach(candidates, id: \.self) { provider in
                         Button {
@@ -402,14 +419,6 @@ private struct SecondaryAccountEditor: View {
                             }
                         }.buttonStyle(.plain)
                     }
-                }
-                Section {
-                    TextField("Account Name", text: $account.name)
-                    TextField("Balance", text: $amount).keyboardType(.decimalPad)
-                    Picker("Allocation Tag", selection: $account.bucket) {
-                        ForEach(SecondaryPalette.buckets, id: \.self) { Text($0) }
-                    }
-                    Toggle("Liquid asset", isOn: $account.liquid)
                 }
                 Button("Save Account") {
                     account.balance = parsedAmount ?? 0
@@ -447,12 +456,17 @@ private struct SecondaryGoalsEditor: View {
                         .padding(16)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                     Text("Choose a starting point").font(.headline)
-                    HStack {
+                    VStack(spacing: 8) {
                         ForEach(presets, id: \.0) { preset in
-                            Button(preset.0) { draft = preset.1 }
-                                .font(.caption.weight(.medium))
-                                .buttonStyle(.glass)
-                                .frame(maxWidth: .infinity)
+                            Button { draft = preset.1 } label: {
+                                HStack {
+                                    Text(preset.0).font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    if draft == preset.1 { Image(systemName: "checkmark.circle.fill") }
+                                }.foregroundStyle(.primary).frame(maxWidth: .infinity, minHeight: 44)
+                                    .padding(.horizontal, 14)
+                                    .background(draft == preset.1 ? SecondaryPalette.indigo.opacity(0.15) : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                            }.buttonStyle(.plain)
                                 .accessibilityAddTraits(draft == preset.1 ? [.isSelected] : [])
                         }
                     }
@@ -479,11 +493,11 @@ private struct SecondaryGoalsEditor: View {
                     VStack(alignment: .leading, spacing: 9) {
                         Text("Current vs Target").font(.headline)
                         ForEach(SecondaryPalette.buckets.indices, id: \.self) { index in
-                            HStack {
-                                Text(SecondaryPalette.buckets[index])
-                                Spacer()
-                                Text(shares[index].formatted(.percent.precision(.fractionLength(1))) + " / " + (draft[index] / 100).formatted(.percent))
-                            }.font(.caption).monospacedDigit()
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(SecondaryPalette.buckets[index]).font(.subheadline.weight(.medium))
+                                Text("Actual " + shares[index].formatted(.percent.precision(.fractionLength(1))) + " · Target " + (draft[index] / 100).formatted(.percent))
+                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            }
                             ProgressView(value: min(1, max(0, shares[index]))).tint(SecondaryPalette.indigo)
                         }
                     }.pocketSecondaryCard()
@@ -739,7 +753,7 @@ struct PocketSettingsScreen: View {
                         Spacer()
                         Image(systemName: "pencil").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     }.pocketSecondaryCard(tint: true)
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).accessibilityIdentifier("settings.profile")
                 section("Account Settings") {
                     row("Change Email", "envelope", unavailable: true)
                     Divider()
@@ -846,7 +860,7 @@ struct PocketSettingsScreen: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             }.frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).accessibilityIdentifier("settings." + title)
     }
 }
 
@@ -858,7 +872,9 @@ private struct SecondaryProfileEditor: View {
     var body: some View {
         SecondarySheet(title: "Edit Profile") {
             Form {
-                TextField("Display Name", text: $draft).textContentType(.nickname)
+                Section("Profile") {
+                    TextField("Display Name", text: $draft).textContentType(.nickname)
+                }
                 Button("Save") {
                     name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                     dismiss()
@@ -895,6 +911,7 @@ private struct SecondaryCategoriesEditor: View {
                     Text("Category icons will be used by shortcuts automatically.")
                         .font(.caption).pocketSecondaryCard(tint: true)
                     VStack(alignment: .leading, spacing: 9) {
+                        Text("Category Name").font(.subheadline.weight(.semibold))
                         TextField("Category Name", text: $draft.name).textFieldStyle(.roundedBorder)
                         Picker("Type", selection: $draft.type) {
                             Text("Expense").tag("Expense")
@@ -991,7 +1008,7 @@ private struct SecondaryRecurringEditor: View {
             }
         }
         .sheet(item: $edit) { item in
-            SecondaryRecurringForm(item: item, exists: items.contains { $0.id == item.id }) { result in
+            SecondaryRecurringForm(item: item, exists: items.contains { $0.id == item.id }, currency: currency) { result in
                 if let index = items.firstIndex(where: { $0.id == result.id }) { items[index] = result }
                 else { items.append(result) }
                 edit = nil
@@ -1003,20 +1020,28 @@ private struct SecondaryRecurringEditor: View {
 private struct SecondaryRecurringForm: View {
     @State var item: SecondaryRecurring
     var exists: Bool
+    var currency: String
     var onSave: (SecondaryRecurring) -> Void
 
     var body: some View {
         SecondarySheet(title: exists ? "Edit Recurring Transaction" : "Add Recurring Transaction") {
             Form {
-                TextField("Name", text: $item.name)
-                Picker("Type", selection: $item.type) {
-                    ForEach(["Expense", "Income", "Transfer"], id: \.self) { Text($0) }
+                Section("Transaction") {
+                    HStack {
+                        Text(currency).foregroundStyle(.secondary)
+                        TextField("Amount", value: $item.amount, format: .number).keyboardType(.decimalPad).monospacedDigit()
+                    }.font(.title3.weight(.semibold))
+                    TextField("Name", text: $item.name)
+                    Picker("Type", selection: $item.type) {
+                        ForEach(["Expense", "Income", "Transfer"], id: \.self) { Text($0) }
+                    }
                 }
-                TextField("Amount", value: $item.amount, format: .number).keyboardType(.decimalPad)
-                Picker("Repeat", selection: $item.cadence) {
-                    ForEach(["Daily", "Weekly", "Monthly", "Yearly"], id: \.self) { Text($0) }
+                Section("Schedule") {
+                    Picker("Repeat", selection: $item.cadence) {
+                        ForEach(["Daily", "Weekly", "Monthly", "Yearly"], id: \.self) { Text($0) }
+                    }
+                    DatePicker("Next occurrence", selection: $item.next, displayedComponents: .date)
                 }
-                DatePicker("Next occurrence", selection: $item.next, displayedComponents: .date)
                 Button("Save") { onSave(item) }.frame(maxWidth: .infinity)
                     .buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
                     .disabled(item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.amount.isFinite || item.amount <= 0)

@@ -534,7 +534,7 @@ private struct PocketTransactionSheet: View {
                     Picker("Transaction type", selection: $kind) {
                         ForEach(EntryKind.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented)
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 10) {
                         caption("AMOUNT")
                         HStack(spacing: 7) {
                             Text("RM").foregroundStyle(PocketPalette.ink)
@@ -543,8 +543,9 @@ private struct PocketTransactionSheet: View {
                                 .focused($focusedField, equals: .amount)
                                 .accessibilityLabel("Amount (MYR)")
                         }.font(.system(.largeTitle, weight: .bold)).monospacedDigit()
-                        Divider()
-                    }
+                    }.padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
                     if kind != .transfer {
                         VStack(alignment: .leading, spacing: 14) {
                             HStack {
@@ -563,7 +564,7 @@ private struct PocketTransactionSheet: View {
                                                 .frame(width: 52, height: 52)
                                                 .background(selected ? value.tint : PocketPalette.card, in: RoundedRectangle(cornerRadius: 16))
                                                 .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? PocketPalette.blue : PocketPalette.line, lineWidth: 1) }
-                                            Text(value.rawValue).font(.caption2.weight(.medium))
+                                            Text(value.rawValue).font(.caption.weight(.medium)).foregroundStyle(.primary)
                                         }.frame(maxWidth: .infinity)
                                     }.buttonStyle(.plain)
                                     .accessibilityAddTraits(category == value ? .isSelected : [])
@@ -652,6 +653,8 @@ private struct PocketTransactionSheet: View {
             Text("RM " + (amount.isEmpty ? "0.00" : amount))
                 .font(.system(.largeTitle, weight: .bold)).monospacedDigit()
                 .accessibilityLabel("Amount (MYR)")
+                .frame(maxWidth: .infinity).padding(.vertical, 18)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
             GlassEffectContainer(spacing: 12) {
                 HStack(spacing: 12) {
                     ForEach([5, 10, 20], id: \.self) { preset in
@@ -697,6 +700,6 @@ private struct PocketTransactionSheet: View {
     }
 
     private func caption(_ title: String) -> some View {
-        Text(title).font(.caption2.weight(.bold)).tracking(0.8).foregroundStyle(PocketPalette.muted)
+        Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
     }
 }

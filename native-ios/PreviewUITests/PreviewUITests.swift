@@ -36,6 +36,10 @@ final class PreviewUITests: XCTestCase {
         app.buttons["Transfer"].tap()
         capture("07-transfer")
         app.buttons["Expense"].tap()
+        app.buttons["Manage"].tap()
+        XCTAssertTrue(app.navigationBars["Categories"].waitForExistence(timeout: 5))
+        capture("32-transaction-categories")
+        app.buttons["Bills"].firstMatch.tap()
 
         let unique = "Simulator coffee " + String(UUID().uuidString.prefix(8))
         amount.tap()
@@ -147,11 +151,13 @@ final class PreviewUITests: XCTestCase {
         let daily = app.textFields["Daily Use percentage"]
         XCTAssertTrue(daily.waitForExistence(timeout: 5))
         XCTAssertEqual(daily.value as? String, "30")
+        if !daily.isHittable { app.scrollViews.firstMatch.swipeUp() }
         daily.tap()
         daily.press(forDuration: 1)
         if app.menuItems["Select All"].waitForExistence(timeout: 2) { app.menuItems["Select All"].tap() }
         daily.typeText(XCUIKeyboardKey.delete.rawValue + "99")
         XCTAssertFalse(app.buttons["Save Goals"].isEnabled)
+        capture("24-goals-invalid-keyboard")
         app.navigationBars["Asset Allocation Goals"].buttons["Close"].tap()
         goals.tap()
         XCTAssertTrue(app.navigationBars["Asset Allocation Goals"].waitForExistence(timeout: 5))
@@ -164,6 +170,66 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(goals.waitForExistence(timeout: 5))
         goals.tap()
         XCTAssertEqual(app.textFields["Daily Use percentage"].value as? String, "30")
+    }
+
+    @MainActor
+    func testAccountAndSettingsEditors() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Accounts"].tap()
+        if !app.buttons["Add Account"].isHittable { app.scrollViews.firstMatch.swipeUp() }
+        app.buttons["Add Account"].tap()
+        XCTAssertTrue(app.navigationBars["Add Account"].waitForExistence(timeout: 8))
+        capture("25-add-account")
+        let accountName = app.textFields["Account Name"]
+        XCTAssertTrue(accountName.waitForExistence(timeout: 5))
+        accountName.tap()
+        capture("31-account-keyboard")
+        app.toolbars.buttons["Done"].tap()
+        for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
+        XCTAssertFalse(app.buttons["Save Account"].isEnabled)
+        app.navigationBars["Add Account"].buttons["Close"].tap()
+        let existing = app.staticTexts["Maybank Savings"]
+        if !existing.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(existing.waitForExistence(timeout: 5))
+        existing.tap()
+        XCTAssertTrue(app.navigationBars["Edit Account"].waitForExistence(timeout: 5))
+        capture("29-edit-account")
+        app.navigationBars["Edit Account"].buttons["Close"].tap()
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["settings.profile"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Profile"].waitForExistence(timeout: 5))
+        capture("30-profile")
+        app.navigationBars["Edit Profile"].buttons["Close"].tap()
+        let budget = app.buttons["settings.Monthly Budget"]
+        if !budget.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        budget.tap()
+        XCTAssertTrue(app.alerts["Monthly Budget"].waitForExistence(timeout: 5))
+        capture("26-budget")
+        app.alerts.buttons["Cancel"].tap()
+        let categories = app.buttons["settings.Manage Categories"]
+        if !categories.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        categories.tap()
+        XCTAssertTrue(app.navigationBars["Manage Categories"].waitForExistence(timeout: 5))
+        capture("27-categories")
+        app.navigationBars["Manage Categories"].buttons["Close"].tap()
+        let recurring = app.buttons["settings.Recurring Transactions"]
+        if !recurring.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        recurring.tap()
+        XCTAssertTrue(app.buttons["Add Recurring Transaction"].waitForExistence(timeout: 5))
+        app.buttons["Add Recurring Transaction"].tap()
+        XCTAssertTrue(app.navigationBars["Add Recurring Transaction"].waitForExistence(timeout: 5))
+        capture("28-recurring")
+        XCTAssertFalse(app.buttons["Save"].isEnabled)
+        app.navigationBars["Add Recurring Transaction"].buttons["Close"].tap()
+        app.navigationBars["Recurring Transactions"].buttons["Close"].tap()
+        let mode = app.buttons["settings.Operating Mode"]
+        if !mode.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        mode.tap()
+        XCTAssertTrue(app.navigationBars["Operating Mode"].waitForExistence(timeout: 5))
+        capture("33-operating-mode")
     }
 
     @MainActor
