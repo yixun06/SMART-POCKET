@@ -38,10 +38,13 @@ final class PreviewUITests: XCTestCase {
         app.buttons["Expense"].tap()
 
         let unique = "Simulator coffee " + String(UUID().uuidString.prefix(8))
-        app.textFields["Description"].tap()
-        app.textFields["Description"].typeText(unique)
         amount.tap()
         amount.typeText("10")
+        XCTAssertEqual(amount.value as? String, "10")
+        let description = app.textFields["Description"]
+        if !description.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        description.tap()
+        description.typeText(unique)
         app.buttons["Save Transaction"].tap()
         XCTAssertTrue(total.waitForExistence(timeout: 8))
         XCTAssertNotEqual(total.label, startingBalance)

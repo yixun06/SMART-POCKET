@@ -538,6 +538,7 @@ private struct PocketTransactionSheet: View {
                 }.padding(18)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(PocketPalette.canvas)
             .navigationTitle(editing ? "Edit Transaction" : "New Transaction")
             .navigationBarTitleDisplayMode(.inline)
