@@ -17,13 +17,13 @@ final class PreviewUITests: XCTestCase {
         capture("01-dashboard")
 
         app.tabBars.buttons["Accounts"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Accounts"].isSelected)
+        assertSelected(app.tabBars.buttons["Accounts"])
         capture("02-accounts")
         app.tabBars.buttons["Stats"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Stats"].isSelected)
+        assertSelected(app.tabBars.buttons["Stats"])
         capture("03-stats")
         app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Settings"].isSelected)
+        assertSelected(app.tabBars.buttons["Settings"])
         capture("04-settings")
 
         home.tap()
@@ -116,6 +116,12 @@ final class PreviewUITests: XCTestCase {
                 XCTAssertTrue(tab.isSelected)
             }
         }
+    }
+
+    @MainActor
+    private func assertSelected(_ tab: XCUIElement) {
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tab)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
     }
 
     @MainActor
