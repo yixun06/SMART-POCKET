@@ -1,0 +1,25 @@
+name: SwiftUI iOS compile
+on:
+  push:
+    branches: [preview/smart-pocket-swiftui]
+    paths: ['native-ios/**', '.github/workflows/smart-pocket-native-preview.yml']
+permissions:
+  contents: read
+jobs:
+  ios-compile:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile for iPhone without signing
+        working-directory: native-ios
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

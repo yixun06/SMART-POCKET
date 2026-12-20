@@ -1,0 +1,25 @@
+name: SmartPocketNative
+options:
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  SmartPocketNative:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.nativepreview
+        PRODUCT_NAME: SmartPocketNative
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Smart Pocket Preview
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.1.0"
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  SmartPocketNative:
+    build:
+      targets:
+        SmartPocketNative: all
