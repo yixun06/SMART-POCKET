@@ -51,13 +51,13 @@ enum PocketCategory: String, Codable, CaseIterable, Identifiable {
     var id: Self { self }
     var icon: String {
         switch self {
-        case .bills: "doc.text.fill"
-        case .education: "graduationcap.fill"
+        case .bills: "doc.text"
+        case .education: "graduationcap"
         case .food: "fork.knife"
         case .gadget: "iphone"
-        case .salary: "banknote.fill"
-        case .transit: "tram.fill"
-        case .game: "gamecontroller.fill"
+        case .salary: "banknote"
+        case .transit: "tram"
+        case .game: "gamecontroller"
         case .other: "ellipsis"
         }
     }
@@ -196,7 +196,7 @@ struct PocketTabs: View {
 
     var body: some View {
         TabView(selection: $selection) {
-            Tab("Home", systemImage: "house.fill", value: Destination.home) {
+            Tab("Home", systemImage: selection == .home ? "house.fill" : "house", value: Destination.home) {
                 NavigationStack {
                     dashboard
                         .navigationBarTitleDisplayMode(.inline)
@@ -213,14 +213,14 @@ struct PocketTabs: View {
                         }
                 }
             }
-            Tab("Accounts", systemImage: "wallet.bifold.fill", value: Destination.accounts) {
+            Tab("Accounts", systemImage: selection == .accounts ? "wallet.bifold.fill" : "wallet.bifold", value: Destination.accounts) {
                 NavigationStack { PocketAccountsScreen(accounts: accountsBinding, lazyMode: lazyMode) }
             }
             Tab("Add", systemImage: "plus", value: Destination.add) { Color.clear }
-            Tab("Stats", systemImage: "chart.pie.fill", value: Destination.stats) {
+            Tab("Stats", systemImage: selection == .stats ? "chart.pie.fill" : "chart.pie", value: Destination.stats) {
                 NavigationStack { PocketStatsScreen(entries: statsEntries, budget: budgetMajor, onBack: { selection = .home }) }
             }
-            Tab("Settings", systemImage: "gearshape.fill", value: Destination.settings) {
+            Tab("Settings", systemImage: "gearshape", value: Destination.settings) {
                 NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, onMode: { lazyMode = $0 }, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }) }
             }
         }
@@ -310,7 +310,7 @@ struct PocketTabs: View {
                             } label: {
                                 VStack(spacing: 6) {
                                     Image(systemName: shortcut.category.icon)
-                                        .font(.system(size: 21, weight: .semibold))
+                                        .font(.system(size: 21, weight: .medium))
                                         .foregroundStyle(shortcut.category.foreground)
                                         .frame(width: 53, height: 53)
                                         .background(shortcut.category.tint, in: Circle())
@@ -327,12 +327,15 @@ struct PocketTabs: View {
                     section("Recent Transactions", action: "View All") { showingLedger = true }
                     VStack(spacing: 0) {
                         let recent = Array(entries.sorted { $0.date > $1.date }.prefix(5))
+                        if recent.isEmpty {
+                            ContentUnavailableView("No transactions yet", systemImage: "tray", description: Text("Add a transaction to see it here."))
+                        }
                         ForEach(recent) { entry in
-                            Button { modal = .transaction(entry) } label: { PocketLedgerRow(entry: entry) }.buttonStyle(.plain)
+                            Button { modal = .transaction(entry) } label: { PocketLedgerRow(entry: entry) }.buttonStyle(PocketRowButtonStyle())
                             if entry.id != recent.last?.id { Divider().padding(.leading, 72) }
                         }
-                    }.background(PocketPalette.card, in: RoundedRectangle(cornerRadius: 24))
-                        .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(PocketPalette.line, lineWidth: 1) }
+                    }.background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
                 }
             }
             .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 18)
@@ -368,6 +371,7 @@ private struct PocketLedgerRow: View {
         HStack(spacing: 13) {
             let category = entry.category ?? .other
             Image(systemName: entry.kind == .transfer ? "arrow.left.arrow.right" : category.icon)
+                .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(category.foreground).frame(width: 43, height: 43)
                 .background(category.tint, in: Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
@@ -380,8 +384,16 @@ private struct PocketLedgerRow: View {
                 .font(.subheadline.weight(.semibold)).monospacedDigit()
                 .foregroundStyle(entry.kind == .expense ? PocketPalette.negative : entry.kind == .income ? PocketPalette.positive : PocketPalette.blue)
         }
-        .padding(.horizontal, 18).padding(.vertical, 17)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 13)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct PocketRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(configuration.isPressed ? Color.primary.opacity(0.08) : .clear)
     }
 }
 
@@ -429,16 +441,19 @@ private struct PocketLedger: View {
             .padding(.bottom, 12)
             .background(PocketPalette.canvas)
             ScrollView {
-                LazyVStack(spacing: 14) {
+                LazyVStack(spacing: 0) {
                     if visible.isEmpty {
                         ContentUnavailableView("No transactions", systemImage: "list.bullet.rectangle", description: Text("Try another period or transaction type."))
                     } else {
-                        ForEach(visible) { entry in
-                            Button { onEdit(entry) } label: { PocketLedgerRow(entry: entry) }
-                                .buttonStyle(.plain)
-                                .background(PocketPalette.card, in: RoundedRectangle(cornerRadius: 18))
-                                .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(PocketPalette.line, lineWidth: 1) }
+                        VStack(spacing: 0) {
+                            ForEach(visible) { entry in
+                                Button { onEdit(entry) } label: { PocketLedgerRow(entry: entry) }
+                                    .buttonStyle(PocketRowButtonStyle())
+                                if entry.id != visible.last?.id { Divider().padding(.leading, 72) }
+                            }
                         }
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
                     }
                 }
                 .padding(.horizontal, 18)

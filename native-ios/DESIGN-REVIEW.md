@@ -17,3 +17,5 @@ The preview is not full legacy parity. Account and other preview state may be ep
 ## Verification still required
 
 Run the existing XCUITest entry-point flow and the added keyboard and Lazy/dark checks on iOS 26+; review all screenshots against `outputs/system_functionality_screenshots` and the earlier simulator baseline. Separately inspect long names, narrow devices, accessibility text sizes, VoiceOver order, keyboard focus, light/dark contrast and display accommodations. An XCUITest pass alone does not establish visual or accessibility acceptance.
+
+The navigation and grouped-row refinement keeps the system tab bar and existing financial behavior. Home and ledger rows share a quiet grouped surface and pressed state; Accounts uses a grouped list, and category symbols are lighter. Simulator visual review, wider interaction coverage, and Dynamic Type verification are still required for this change.

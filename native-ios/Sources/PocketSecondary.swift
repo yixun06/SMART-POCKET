@@ -205,10 +205,15 @@ struct PocketAccountsScreen: View {
                         Text(rows.isEmpty ? "No accounts yet. Select Add Account to get started." : "No accounts in this category yet.")
                             .font(.subheadline).foregroundStyle(.secondary).pocketSecondaryCard()
                     }
-                    ForEach(visibleAccounts) { account in
-                        Button { sheet = .edit(account) } label: { accountRow(account) }
-                            .buttonStyle(.plain)
+                    VStack(spacing: 0) {
+                        ForEach(visibleAccounts) { account in
+                            Button { sheet = .edit(account) } label: { accountRow(account, actionable: true) }
+                                .buttonStyle(PocketRowButtonStyle())
+                            if account.id != visibleAccounts.last?.id { Divider().padding(.leading, 61) }
+                        }
                     }
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
                 }
             }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
         }
@@ -313,7 +318,7 @@ struct PocketAccountsScreen: View {
     private func balance(_ bucket: String) -> Double { rows.filter { $0.bucket == bucket }.reduce(0) { $0 + $1.balance } }
     private func share(_ bucket: String) -> Double { total > 0 ? balance(bucket) / total : 0 }
 
-    private func accountRow(_ account: PocketSecondaryAccount) -> some View {
+    private func accountRow(_ account: PocketSecondaryAccount, actionable: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 11) {
             SecondaryIcon(name: account.icon, tint: account.hue)
             VStack(alignment: .leading, spacing: 4) {
@@ -327,10 +332,13 @@ struct PocketAccountsScreen: View {
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 7) {
-                Text(secondaryMoney(account.balance, currency)).font(.caption.bold())
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                Text(secondaryMoney(account.balance, currency)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                if actionable { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary) }
             }
-        }.pocketSecondaryCard()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .contentShape(Rectangle())
     }
 }
 
@@ -591,11 +599,11 @@ struct PocketStatsScreen: View {
                             Circle().fill(SecondaryPalette.chart[item.offset % SecondaryPalette.chart.count]).frame(width: 7, height: 7)
                             Text(item.element.category).fontWeight(.semibold)
                             Spacer()
-                            Text(secondaryMoney(item.element.total, currency)).fontWeight(.semibold)
+                            Text(secondaryMoney(item.element.total, currency)).fontWeight(.semibold).monospacedDigit()
                             Text((item.element.total / expense).formatted(.percent.precision(.fractionLength(1)))).foregroundStyle(.secondary)
                         }.font(.caption)
                         ProgressView(value: item.element.total / expense).tint(SecondaryPalette.chart[item.offset % SecondaryPalette.chart.count])
-                    }.padding(8).background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                    }.padding(.vertical, 6)
                 }
             }
         }.pocketSecondaryCard(tint: true)
