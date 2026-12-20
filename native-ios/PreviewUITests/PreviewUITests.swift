@@ -134,7 +134,8 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(banks.waitForExistence(timeout: 5))
         banks.tap()
         XCTAssertTrue(banks.isSelected)
-        XCTAssertFalse(app.staticTexts["Cash"].exists)
+        XCTAssertTrue(app.staticTexts["Maybank Savings"].exists)
+        XCTAssertFalse(app.staticTexts["Touch ’n Go eWallet"].exists)
         app.buttons["All accounts"].tap()
         app.scrollViews.firstMatch.swipeDown()
         let goals = app.buttons["Set Goals"]
