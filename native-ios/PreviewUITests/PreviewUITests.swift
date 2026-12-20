@@ -56,7 +56,7 @@ final class PreviewUITests: XCTestCase {
         capture("08-ledger")
         let day = app.buttons["Day"]
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: day)
-        await fulfillment(of: [hittable], timeout: 8)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 8), .completed)
         day.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         capture("09-day-filter")
