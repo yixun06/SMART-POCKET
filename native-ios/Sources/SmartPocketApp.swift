@@ -583,6 +583,7 @@ private struct PocketTransactionSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
+                if focusedField == nil {
                 Button {
                     guard let cents, kind != .transfer || account != target else { return }
                     let label = note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -596,6 +597,7 @@ private struct PocketTransactionSheet: View {
                 .controlSize(.large)
                 .disabled(cents == nil || (kind == .transfer && account == target))
                 .padding(.horizontal, 18).padding(.vertical, 12)
+                }
             }
             .sheet(isPresented: $showingCategories) {
                 NavigationStack {

@@ -42,12 +42,14 @@ final class PreviewUITests: XCTestCase {
         amount.typeText("10")
         XCTAssertEqual(amount.value as? String, "10")
         XCTAssertTrue(app.toolbars.buttons["Done"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Save Transaction"].exists)
         capture("11-amount-keyboard")
         app.toolbars.buttons["Done"].tap()
         let description = app.textFields["Description"]
         if !description.isHittable { app.scrollViews.firstMatch.swipeUp() }
         description.tap()
         description.typeText(unique)
+        app.toolbars.buttons["Done"].tap()
         app.buttons["Save Transaction"].tap()
         XCTAssertTrue(total.waitForExistence(timeout: 8))
         XCTAssertNotEqual(total.label, startingBalance)
