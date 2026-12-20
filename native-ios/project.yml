@@ -18,8 +18,21 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         MARKETING_VERSION: "0.1.0"
         TARGETED_DEVICE_FAMILY: "1"
+  SmartPocketPreviewUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [PreviewUITests]
+    dependencies:
+      - target: SmartPocketNative
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.nativepreview.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
 schemes:
   SmartPocketNative:
     build:
       targets:
         SmartPocketNative: all
+    test:
+      targets: [SmartPocketPreviewUITests]

@@ -1,0 +1,46 @@
+name: SwiftUI iPhone simulator preview
+on:
+  push:
+    branches: [preview/smart-pocket-swiftui]
+    paths: ['native-ios/**', '.github/workflows/smart-pocket-ios-simulator.yml']
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: macos-26
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native-ios
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare iPhone simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; entries=[v for k,vs in sorted(d.items(), key=lambda p:tuple(int(x) for x in p[0].split("iOS-")[-1].split("-")) if "iOS-" in p[0] else (), reverse=True) if "iOS-" in k and int(k.split("iOS-")[-1].split("-")[0]) >= 26 for v in vs if v.get("isAvailable") and v["name"].startswith("iPhone")]; assert entries, "No iPhone simulator with iOS 26+"; matching=[e for e in entries if e["name"] in ("iPhone 17 Pro","iPhone 17")]; print("udid="+(matching or entries)[0]["udid"])' >> "$GITHUB_OUTPUT"
+      - name: Capture native screens and test a sample expense
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO test
+      - name: Export actual Simulator screenshots
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/smart-pocket-preview"
+          if [ -d "$RUNNER_TEMP/smart-pocket-preview.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/smart-pocket-preview.xcresult" --output-path "$RUNNER_TEMP/smart-pocket-preview"
+          fi
+      - name: Upload Simulator screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smart-pocket-ios-screens
+          path: ${{ runner.temp }}/smart-pocket-preview
+          if-no-files-found: warn
+          retention-days: 7
