@@ -489,6 +489,7 @@ private struct SecondaryGoalsEditor: View {
                     Text("Total: " + total.formatted(.number.precision(.fractionLength(1))) + "%")
                         .font(.subheadline.bold())
                         .foregroundStyle(abs(total - 100) < 0.01 ? SecondaryPalette.green : .red)
+                        .accessibilityIdentifier("allocation.total")
                     Text("Must total exactly 100%").font(.caption).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 9) {
                         Text("Current vs Target").font(.headline)

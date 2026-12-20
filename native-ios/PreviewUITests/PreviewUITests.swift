@@ -36,10 +36,14 @@ final class PreviewUITests: XCTestCase {
         app.buttons["Transfer"].tap()
         capture("07-transfer")
         app.buttons["Expense"].tap()
-        app.buttons["Manage"].tap()
+        app.buttons["transaction.category.manage"].tap()
         XCTAssertTrue(app.navigationBars["Categories"].waitForExistence(timeout: 5))
         capture("32-transaction-categories")
-        app.buttons["Bills"].firstMatch.tap()
+        app.buttons["transaction.category.option.Bills"].tap()
+        let categoriesDismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Categories"])
+        XCTAssertEqual(XCTWaiter.wait(for: [categoriesDismissed], timeout: 5), .completed)
+        XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 5))
+        XCTAssertTrue(amount.waitForExistence(timeout: 5))
 
         let unique = "Simulator coffee " + String(UUID().uuidString.prefix(8))
         amount.tap()
@@ -79,6 +83,7 @@ final class PreviewUITests: XCTestCase {
         app.tabBars.buttons["Add"].tap()
         XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Save Transaction"].isEnabled)
+        capture("34-transaction-invalid")
         app.navigationBars["New Transaction"].buttons["Close"].tap()
         XCTAssertTrue(total.waitForExistence(timeout: 5))
     }
@@ -154,10 +159,22 @@ final class PreviewUITests: XCTestCase {
         if !daily.isHittable { app.scrollViews.firstMatch.swipeUp() }
         daily.tap()
         daily.press(forDuration: 1)
-        if app.menuItems["Select All"].waitForExistence(timeout: 2) { app.menuItems["Select All"].tap() }
-        daily.typeText(XCUIKeyboardKey.delete.rawValue + "99")
-        XCTAssertFalse(app.buttons["Save Goals"].isEnabled)
+        let selectAll = app.menuItems["Select All"]
+        XCTAssertTrue(selectAll.waitForExistence(timeout: 5))
+        selectAll.tap()
+        daily.typeText("99")
+        XCTAssertEqual(daily.value as? String, "99")
         capture("24-goals-invalid-keyboard")
+        app.toolbars.buttons["Done"].tap()
+        let total = app.staticTexts["allocation.total"]
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let updatedTotal = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Total: 169.0%"), object: total)
+        XCTAssertEqual(XCTWaiter.wait(for: [updatedTotal], timeout: 5), .completed)
+        let invalidSave = app.buttons["Save Goals"]
+        if !invalidSave.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(invalidSave.waitForExistence(timeout: 5))
+        XCTAssertFalse(invalidSave.isEnabled)
+        capture("35-goals-invalid")
         app.navigationBars["Asset Allocation Goals"].buttons["Close"].tap()
         goals.tap()
         XCTAssertTrue(app.navigationBars["Asset Allocation Goals"].waitForExistence(timeout: 5))

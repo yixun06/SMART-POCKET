@@ -552,6 +552,7 @@ private struct PocketTransactionSheet: View {
                                 caption("CATEGORY")
                                 Spacer()
                                 Button("Manage") { showingCategories = true }.font(.subheadline)
+                                    .accessibilityIdentifier("transaction.category.manage")
                             }
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 12) {
                                 ForEach(kinds, id: \.self) { value in
@@ -633,6 +634,7 @@ private struct PocketTransactionSheet: View {
                             category = option
                             showingCategories = false
                         } label: { Label(option.rawValue, systemImage: option.icon) }
+                            .accessibilityIdentifier("transaction.category.option." + option.rawValue)
                     }.navigationTitle("Categories")
                 }.presentationDragIndicator(.visible)
             }
