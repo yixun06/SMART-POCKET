@@ -195,8 +195,9 @@ struct PocketAccountsScreen: View {
                             ForEach(filters, id: \.key) { item in
                                 Button(item.title) { filter = item.key }
                                     .font(.caption.weight(.semibold))
-                                    .buttonStyle(.glass)
-                                    .foregroundStyle(filter == item.key ? SecondaryPalette.indigo : .secondary)
+                                    .padding(.horizontal, 14).frame(minHeight: 44)
+                                    .background(filter == item.key ? SecondaryPalette.indigo.opacity(0.14) : Color.secondary.opacity(0.07), in: Capsule())
+                                    .foregroundStyle(filter == item.key ? SecondaryPalette.indigo : .primary)
                                     .accessibilityAddTraits(filter == item.key ? [.isSelected] : [])
                             }
                         }
@@ -252,8 +253,6 @@ struct PocketAccountsScreen: View {
             }
             Text(secondaryMoney(total, currency)).font(.system(.title, design: .default, weight: .bold)).monospacedDigit()
             Text("Across all linked accounts").font(.caption).foregroundStyle(.secondary)
-            ProgressView(value: total > 0 ? min(1, max(0, liquid / total)) : 0)
-                .tint(SecondaryPalette.indigo)
             HStack(spacing: 8) {
                 summaryCell("Liquid", secondaryMoney(liquid, currency))
                 summaryCell("Accounts", "\(rows.count) Account(s)")
@@ -261,13 +260,12 @@ struct PocketAccountsScreen: View {
         }
         .padding(15)
         .background(.blue.opacity(0.065), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.blue.opacity(0.075)))
     }
 
     private func summaryCell(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
+            Text(value).font(.caption.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(9)
             .background(Color(uiColor: .systemBackground).opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -280,7 +278,11 @@ struct PocketAccountsScreen: View {
                 Spacer()
                 Button("Set Goals") { sheet = .goals }.font(.caption).buttonStyle(.glass)
             }
-            Text("Actual vs target allocation by category").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("CATEGORY")
+                Spacer()
+                Text(goalEnabled ? "ACTUAL / TARGET" : "ACTUAL")
+            }.font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(Array(SecondaryPalette.buckets.enumerated()), id: \.offset) { item in
                 let actual = share(item.element)
                 let target = goals[item.offset] / 100
@@ -290,7 +292,7 @@ struct PocketAccountsScreen: View {
                         Spacer()
                         Text(goalEnabled ? actual.formatted(.percent.precision(.fractionLength(0))) + " / " + target.formatted(.percent.precision(.fractionLength(0))) :
                                 actual.formatted(.percent.precision(.fractionLength(0))))
-                    }.font(.caption)
+                    }.font(.caption).monospacedDigit()
                     ProgressView(value: min(1, max(0, actual))).tint(SecondaryPalette.chart[item.offset])
                 }
             }
@@ -308,11 +310,12 @@ struct PocketAccountsScreen: View {
                                 .font(.caption2)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(9)
-                        .background(.pink.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
                 }
             }
-        }.pocketSecondaryCard(tint: true)
+        }.padding(16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private func balance(_ bucket: String) -> Double { rows.filter { $0.bucket == bucket }.reduce(0) { $0 + $1.balance } }
@@ -441,21 +444,34 @@ private struct SecondaryGoalsEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     Toggle("Enable Allocation Goal", isOn: $active)
+                        .padding(16)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                    Text("Choose a starting point").font(.headline)
                     HStack {
                         ForEach(presets, id: \.0) { preset in
                             Button(preset.0) { draft = preset.1 }
                                 .font(.caption.weight(.medium))
                                 .buttonStyle(.glass)
                                 .frame(maxWidth: .infinity)
+                                .accessibilityAddTraits(draft == preset.1 ? [.isSelected] : [])
                         }
                     }
-                    ForEach(SecondaryPalette.buckets.indices, id: \.self) { index in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(SecondaryPalette.buckets[index] + " (%)").font(.caption)
-                            TextField("0", value: $draft[index], format: .number)
-                                .textFieldStyle(.roundedBorder).keyboardType(.decimalPad)
+                    Text("Target allocation").font(.headline)
+                    VStack(spacing: 0) {
+                        ForEach(SecondaryPalette.buckets.indices, id: \.self) { index in
+                            HStack {
+                                Text(SecondaryPalette.buckets[index]).font(.subheadline.weight(.medium))
+                                Spacer()
+                                TextField("0", value: $draft[index], format: .number)
+                                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                                    .monospacedDigit().frame(width: 72)
+                                    .accessibilityLabel(SecondaryPalette.buckets[index] + " percentage")
+                                Text("%").foregroundStyle(.secondary)
+                            }.padding(.vertical, 12)
+                            if index < SecondaryPalette.buckets.count - 1 { Divider() }
                         }
-                    }
+                    }.padding(.horizontal, 16)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                     Text("Total: " + total.formatted(.number.precision(.fractionLength(1))) + "%")
                         .font(.subheadline.bold())
                         .foregroundStyle(abs(total - 100) < 0.01 ? SecondaryPalette.green : .red)
@@ -467,7 +483,7 @@ private struct SecondaryGoalsEditor: View {
                                 Text(SecondaryPalette.buckets[index])
                                 Spacer()
                                 Text(shares[index].formatted(.percent.precision(.fractionLength(1))) + " / " + (draft[index] / 100).formatted(.percent))
-                            }.font(.caption)
+                            }.font(.caption).monospacedDigit()
                             ProgressView(value: min(1, max(0, shares[index]))).tint(SecondaryPalette.indigo)
                         }
                     }.pocketSecondaryCard()

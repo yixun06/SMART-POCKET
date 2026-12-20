@@ -119,6 +119,69 @@ final class PreviewUITests: XCTestCase {
     }
 
     @MainActor
+    func testAccountFiltersAndAllocationGoals() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY"]
+        app.launch()
+        let accounts = app.tabBars.buttons["Accounts"]
+        XCTAssertTrue(accounts.waitForExistence(timeout: 15))
+        accounts.tap()
+        assertSelected(accounts)
+        sleep(12)
+        capture("20-accounts-light")
+        let banks = app.buttons["Banks"]
+        if !banks.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(banks.waitForExistence(timeout: 5))
+        banks.tap()
+        XCTAssertTrue(banks.isSelected)
+        XCTAssertFalse(app.staticTexts["Cash"].exists)
+        app.buttons["All accounts"].tap()
+        app.scrollViews.firstMatch.swipeDown()
+        let goals = app.buttons["Set Goals"]
+        XCTAssertTrue(goals.waitForExistence(timeout: 5))
+        goals.tap()
+        XCTAssertTrue(app.navigationBars["Asset Allocation Goals"].waitForExistence(timeout: 5))
+        capture("21-goals-light")
+        app.buttons["Balanced"].tap()
+        let daily = app.textFields["Daily Use percentage"]
+        XCTAssertTrue(daily.waitForExistence(timeout: 5))
+        XCTAssertEqual(daily.value as? String, "30")
+        daily.tap()
+        daily.press(forDuration: 1)
+        if app.menuItems["Select All"].waitForExistence(timeout: 2) { app.menuItems["Select All"].tap() }
+        daily.typeText(XCUIKeyboardKey.delete.rawValue + "99")
+        XCTAssertFalse(app.buttons["Save Goals"].isEnabled)
+        app.navigationBars["Asset Allocation Goals"].buttons["Close"].tap()
+        goals.tap()
+        XCTAssertTrue(app.navigationBars["Asset Allocation Goals"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["Daily Use percentage"].value as? String, "10")
+        app.buttons["Balanced"].tap()
+        let save = app.buttons["Save Goals"]
+        if !save.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(goals.waitForExistence(timeout: 5))
+        goals.tap()
+        XCTAssertEqual(app.textFields["Daily Use percentage"].value as? String, "30")
+    }
+
+    @MainActor
+    func testAccountsAndGoalsDarkAppearance() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-dark", "YES"]
+        app.launch()
+        let accounts = app.tabBars.buttons["Accounts"]
+        XCTAssertTrue(accounts.waitForExistence(timeout: 15))
+        accounts.tap()
+        assertSelected(accounts)
+        sleep(12)
+        capture("22-accounts-dark")
+        app.buttons["Set Goals"].tap()
+        XCTAssertTrue(app.navigationBars["Asset Allocation Goals"].waitForExistence(timeout: 5))
+        capture("23-goals-dark")
+    }
+
+    @MainActor
     private func assertSelected(_ tab: XCUIElement) {
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tab)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
