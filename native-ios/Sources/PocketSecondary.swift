@@ -296,7 +296,10 @@ struct PocketAccountsScreen: View {
                         Text("Allocation deviation").font(.caption.bold())
                         ForEach(differences, id: \.offset) { item in
                             let delta = share(item.element) * 100 - goals[item.offset]
-                            Text(item.element + ": " + abs(delta).formatted(.number.precision(.fractionLength(1))) + "% " + (delta >= 0 ? "above" : "below") + " target")
+                            let percentage = String(format: "%.1f", abs(delta))
+                            let direction = delta >= 0 ? "above" : "below"
+                            let deviation = "\(item.element): \(percentage)% \(direction) target"
+                            Text(deviation)
                                 .font(.caption2)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
