@@ -54,8 +54,11 @@ final class PreviewUITests: XCTestCase {
         let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", unique)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         capture("08-ledger")
-        app.buttons["Day"].tap()
-        XCTAssertTrue(row.exists)
+        let day = app.buttons["Day"]
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: day)
+        await fulfillment(of: [hittable], timeout: 8)
+        day.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
         capture("09-day-filter")
         row.tap()
         XCTAssertTrue(app.navigationBars["Edit Transaction"].waitForExistence(timeout: 5))

@@ -383,7 +383,7 @@ private struct PocketLedger: View {
         }.sorted { $0.date > $1.date }
     }
     var body: some View {
-        ScrollView {
+        VStack(spacing: 0) {
             VStack(spacing: 14) {
                 Picker("Period", selection: $isMonth) {
                     Text("Month").tag(true)
@@ -407,17 +407,27 @@ private struct PocketLedger: View {
                         }.buttonStyle(.glass)
                     }
                 }
-                if visible.isEmpty {
-                    ContentUnavailableView("No transactions", systemImage: "list.bullet.rectangle", description: Text("Try another period or transaction type."))
-                } else {
-                    ForEach(visible) { entry in
-                        Button { onEdit(entry) } label: { PocketLedgerRow(entry: entry) }
-                            .buttonStyle(.plain)
-                            .background(PocketPalette.card, in: RoundedRectangle(cornerRadius: 18))
-                            .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(PocketPalette.line, lineWidth: 1) }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+            .background(PocketPalette.canvas)
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    if visible.isEmpty {
+                        ContentUnavailableView("No transactions", systemImage: "list.bullet.rectangle", description: Text("Try another period or transaction type."))
+                    } else {
+                        ForEach(visible) { entry in
+                            Button { onEdit(entry) } label: { PocketLedgerRow(entry: entry) }
+                                .buttonStyle(.plain)
+                                .background(PocketPalette.card, in: RoundedRectangle(cornerRadius: 18))
+                                .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(PocketPalette.line, lineWidth: 1) }
+                        }
                     }
                 }
-            }.padding(18)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 18)
+            }
         }
         .background(PocketPalette.canvas)
         .navigationTitle("All Transactions")
