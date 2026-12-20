@@ -155,6 +155,7 @@ struct PocketTabs: View {
     @State private var selection = Destination.home
     @State private var modal: Modal?
     @State private var showingLedger = false
+    @State private var ledgerEdit: PocketEntry?
 
     private var entries: [PocketEntry] {
         guard !saved.isEmpty else { return PocketEntry.samples }
@@ -209,9 +210,6 @@ struct PocketTabs: View {
                                     .labelStyle(.iconOnly)
                             }
                         }
-                        .navigationDestination(isPresented: $showingLedger) {
-                            PocketLedger(entries: entries) { modal = .transaction($0) }
-                        }
                 }
             }
             Tab("Accounts", systemImage: "wallet.bifold.fill", value: Destination.accounts) {
@@ -232,14 +230,23 @@ struct PocketTabs: View {
             }
         }
         .preferredColorScheme(isDark ? .dark : nil)
+        .fullScreenCover(isPresented: $showingLedger) {
+            NavigationStack {
+                PocketLedger(entries: entries) { ledgerEdit = $0 }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Back", systemImage: "chevron.left") { showingLedger = false }.labelStyle(.iconOnly)
+                        }
+                    }
+            }
+            .sheet(item: $ledgerEdit) { entry in
+                PocketTransactionSheet(entry: entry, editing: true, lazyMode: lazyMode, onSave: saveEntry)
+            }
+        }
         .sheet(item: $modal) { item in
             switch item {
             case .transaction(let existing):
-                PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode) { next in
-                    var result = entries.filter { $0.id != next.id }
-                    result.append(next)
-                    if let bytes = try? JSONEncoder().encode(result) { saved = bytes }
-                }
+                PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode, onSave: saveEntry)
             case .shortcuts:
                 NavigationStack {
                     List(Shortcut.examples) { shortcut in
@@ -268,6 +275,12 @@ struct PocketTabs: View {
                 .presentationDetents([.medium])
             }
         }
+    }
+
+    private func saveEntry(_ next: PocketEntry) {
+        var result = entries.filter { $0.id != next.id }
+        result.append(next)
+        if let bytes = try? JSONEncoder().encode(result) { saved = bytes }
     }
 
     private var dashboard: some View {
