@@ -154,6 +154,15 @@ struct PocketTabs: View {
         .init(name: PocketAccount.wallet.rawValue, provider: "Touch ’n Go", type: "Ewallet", bucket: "Daily Use", balance: 930)
     ]
     @State private var selection = Destination.home
+    private var tabSelection: Binding<Destination> {
+        Binding(get: { selection }, set: { next in
+            if next == .add {
+                modal = .transaction(nil)
+            } else {
+                selection = next
+            }
+        })
+    }
     @State private var modal: Modal?
     @State private var showingLedger = false
     @State private var ledgerEdit: PocketEntry?
@@ -195,8 +204,8 @@ struct PocketTabs: View {
     }
 
     var body: some View {
-        TabView(selection: $selection) {
-            Tab("Home", systemImage: selection == .home ? "house.fill" : "house", value: Destination.home) {
+        TabView(selection: tabSelection) {
+            Tab(value: Destination.home) {
                 NavigationStack {
                     dashboard
                         .navigationBarTitleDisplayMode(.inline)
@@ -212,23 +221,17 @@ struct PocketTabs: View {
                             }
                         }
                 }
-            }
-            Tab("Accounts", systemImage: selection == .accounts ? "wallet.bifold.fill" : "wallet.bifold", value: Destination.accounts) {
+            } label: { tabLabel("Home", selection == .home ? "house.fill" : "house") }
+            Tab(value: Destination.accounts) {
                 NavigationStack { PocketAccountsScreen(accounts: accountsBinding, lazyMode: lazyMode) }
-            }
+            } label: { tabLabel("Accounts", selection == .accounts ? "wallet.bifold.fill" : "wallet.bifold") }
             Tab("Add", systemImage: "plus", value: Destination.add) { Color.clear }
-            Tab("Stats", systemImage: selection == .stats ? "chart.pie.fill" : "chart.pie", value: Destination.stats) {
+            Tab(value: Destination.stats) {
                 NavigationStack { PocketStatsScreen(entries: statsEntries, budget: budgetMajor, onBack: { selection = .home }) }
-            }
-            Tab("Settings", systemImage: "gearshape", value: Destination.settings) {
+            } label: { tabLabel("Stats", selection == .stats ? "chart.pie.fill" : "chart.pie") }
+            Tab(value: Destination.settings) {
                 NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, onMode: { lazyMode = $0 }, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }) }
-            }
-        }
-        .onChange(of: selection) { old, next in
-            if next == .add {
-                selection = old == .add ? .home : old
-                modal = .transaction(nil)
-            }
+            } label: { tabLabel("Settings", selection == .settings ? "gearshape.fill" : "gearshape") }
         }
         .preferredColorScheme(isDark ? .dark : nil)
         .fullScreenCover(isPresented: $showingLedger) {
@@ -275,6 +278,14 @@ struct PocketTabs: View {
                 }
                 .presentationDetents([.medium])
             }
+        }
+    }
+
+    private func tabLabel(_ title: String, _ symbol: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: symbol).environment(\.symbolVariants, .none)
         }
     }
 

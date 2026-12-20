@@ -87,6 +87,8 @@ final class PreviewUITests: XCTestCase {
                                 "-smart-pocket-native-parity-dark", "YES"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        // Allow transient simulator system banners to clear before captures.
+        sleep(12)
         capture("12-dashboard-dark")
         app.tabBars.buttons["Accounts"].tap()
         capture("14-accounts-dark")
@@ -100,6 +102,20 @@ final class PreviewUITests: XCTestCase {
         app.buttons["5"].tap()
         XCTAssertTrue(app.staticTexts["Amount (MYR)"].exists)
         capture("13-lazy-entry-dark")
+        app.navigationBars["New Transaction"].buttons["Close"].tap()
+        for name in ["Home", "Accounts", "Stats", "Settings"] {
+            let tab = app.tabBars.buttons[name]
+            tab.tap()
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tab)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+            for _ in 0..<2 {
+                app.tabBars.buttons["Add"].tap()
+                XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 15), "Add from \(name)")
+                app.navigationBars["New Transaction"].buttons["Close"].tap()
+                XCTAssertTrue(tab.waitForExistence(timeout: 10))
+                XCTAssertTrue(tab.isSelected)
+            }
+        }
     }
 
     @MainActor
