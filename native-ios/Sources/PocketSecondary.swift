@@ -335,7 +335,7 @@ struct PocketAccountsScreen: View {
                     Text(account.type).foregroundStyle(SecondaryPalette.indigo)
                     if account.liquid { Text("Liquid").foregroundStyle(SecondaryPalette.green) }
                 }.font(.caption2.weight(.medium))
-                Text(account.bucket + (account.isPrimary ? " · Primary" : "")).font(.caption2).foregroundStyle(.secondary)
+                Text(account.bucket + (account.isPrimary ? " \u{00B7} Primary" : "")).font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 7) {

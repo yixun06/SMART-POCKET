@@ -2,7 +2,7 @@ name: SwiftUI iPhone simulator preview
 on:
   push:
     branches: [preview/smart-pocket-swiftui]
-    paths: ['native-ios/**', '.github/workflows/smart-pocket-ios-simulator.yml', '.github/scripts/xcode-crash-summary.py']
+    paths: ['native-ios/**', '.github/workflows/smart-pocket-ios-simulator.yml', '.github/scripts/xcode-crash-summary.py', '.github/scripts/check-swift-utf8.py']
 permissions:
   contents: read
 jobs:
@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Check Swift source encoding
+        run: python3 ../.github/scripts/check-swift-utf8.py
       - name: Prepare iPhone simulator
         id: sim
         run: |
@@ -30,9 +32,7 @@ jobs:
           DEVICE: ${{ steps.sim.outputs.udid }}
         run: |
           set -euo pipefail
-          # Diagnostic hypothesis only; root cause is not established and the Stage2A control is separate.
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO -showBuildSettings | grep '^[[:space:]]*SWIFT_ENABLE_EXPLICIT_MODULES = NO$'
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO test
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO test
       - name: Export actual Simulator screenshots
         if: always()
         run: |

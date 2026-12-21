@@ -2,7 +2,7 @@ name: SwiftUI iOS compile
 on:
   push:
     branches: [preview/smart-pocket-swiftui]
-    paths: ['native-ios/**', '.github/workflows/smart-pocket-native-preview.yml', '.github/scripts/xcode-crash-summary.py']
+    paths: ['native-ios/**', '.github/workflows/smart-pocket-native-preview.yml', '.github/scripts/xcode-crash-summary.py', '.github/scripts/check-swift-utf8.py']
 permissions:
   contents: read
 jobs:
@@ -14,6 +14,8 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Check Swift source encoding
+        run: python3 .github/scripts/check-swift-utf8.py
       - name: Compile for iPhone without signing
         working-directory: native-ios
         run: |
@@ -23,9 +25,7 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           brew install xcodegen
           xcodegen generate
-          # Diagnostic hypothesis only; the separate Stage2A control remains unchanged.
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO -showBuildSettings | grep '^[[:space:]]*SWIFT_ENABLE_EXPLICIT_MODULES = NO$'
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO build
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
       - name: Collect Xcode build service crash reports
         if: failure()
         run: |
