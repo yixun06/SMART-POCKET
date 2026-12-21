@@ -21,6 +21,8 @@ final class Stage1LedgerTests: XCTestCase {
     }
 
     func testExactParsingAndEligibility() {
+        XCTAssertNil(Stage1Ledger.parseMinor(""))
+        XCTAssertNil(Stage1Ledger.parseMinor("."))
         XCTAssertEqual(Stage1Ledger.parseMinor("10.01"), 1001)
         XCTAssertEqual(Stage1Ledger.parseMinor("0.1"), 10)
         XCTAssertNil(Stage1Ledger.parseMinor("1.001"))

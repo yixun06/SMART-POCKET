@@ -717,6 +717,7 @@ private struct PocketTransactionSheet: View {
                 Image(systemName: "chevron.down")
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.buttonStyle(.glass).controlSize(.large)
+            .accessibilityIdentifier("transaction.account." + name)
     }
 
     private func caption(_ title: String) -> some View {

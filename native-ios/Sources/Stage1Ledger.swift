@@ -53,7 +53,7 @@ struct Stage1Ledger: Codable, Equatable {
 
     static func parseMinor(_ text: String) -> Int64? {
         let parts = text.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count <= 2, !parts[0].isEmpty,
+        guard !parts.isEmpty, parts.count <= 2, !parts[0].isEmpty,
               parts.allSatisfy({ $0.allSatisfy({ $0.isASCII && $0.isNumber }) }),
               parts.count == 1 || (1...2).contains(parts[1].count),
               let whole = Int64(parts[0]) else { return nil }

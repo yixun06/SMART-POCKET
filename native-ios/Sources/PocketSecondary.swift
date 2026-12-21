@@ -200,6 +200,7 @@ struct PocketAccountsScreen: View {
                                     .background(filter == item.key ? SecondaryPalette.indigo.opacity(0.14) : Color.secondary.opacity(0.07), in: Capsule())
                                     .foregroundStyle(.primary)
                                     .accessibilityAddTraits(filter == item.key ? [.isSelected] : [])
+                                    .accessibilityIdentifier("accounts.filter." + item.key)
                             }
                         }
                     }
@@ -211,6 +212,7 @@ struct PocketAccountsScreen: View {
                         ForEach(visibleAccounts) { account in
                             Button { sheet = .edit(account) } label: { accountRow(account, actionable: true) }
                                 .buttonStyle(PocketRowButtonStyle())
+                                .accessibilityIdentifier("accounts.row." + account.id.uuidString)
                             if account.id != visibleAccounts.last?.id { Divider().padding(.leading, 61) }
                         }
                     }

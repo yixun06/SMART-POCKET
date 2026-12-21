@@ -130,7 +130,8 @@ final class PreviewUITests: XCTestCase {
     @MainActor
     func testAccountFiltersAndAllocationGoals() {
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY"]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-stage1-test-suite", "Stage1Filters." + UUID().uuidString]
         app.launch()
         let accounts = app.tabBars.buttons["Accounts"]
         XCTAssertTrue(accounts.waitForExistence(timeout: 15))
@@ -138,14 +139,14 @@ final class PreviewUITests: XCTestCase {
         assertSelected(accounts)
         sleep(12)
         capture("20-accounts-light")
-        let banks = app.buttons["Banks"]
+        let banks = app.buttons["accounts.filter.Bank"]
         if !banks.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(banks.waitForExistence(timeout: 5))
         banks.tap()
-        XCTAssertTrue(banks.isSelected)
+        assertSelected(banks)
         XCTAssertTrue(app.staticTexts["Maybank Savings"].exists)
         XCTAssertFalse(app.staticTexts["Touch ’n Go eWallet"].exists)
-        app.buttons["All accounts"].tap()
+        app.buttons["accounts.filter.All"].tap()
         app.scrollViews.firstMatch.swipeDown()
         let goals = app.buttons["Set Goals"]
         XCTAssertTrue(goals.waitForExistence(timeout: 5))
@@ -284,27 +285,59 @@ final class PreviewUITests: XCTestCase {
         app.toolbars.buttons["Done"].tap()
         for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
         app.buttons["Save Account"].tap()
+        let accountSheetClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Add Account"])
+        XCTAssertEqual(XCTWaiter.wait(for: [accountSheetClosed], timeout: 8), .completed)
         app.tabBars.buttons["Add"].tap()
+        XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 8))
         let amount = app.textFields["Amount (MYR)"]
         XCTAssertTrue(amount.waitForExistence(timeout: 5))
         amount.tap(); amount.typeText("10.01"); app.toolbars.buttons["Done"].tap()
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Touch ’n Go")).firstMatch.tap()
-        app.buttons["Test Wallet"].tap()
-        app.buttons["Save Transaction"].tap()
+        let source = app.buttons["transaction.account.Account"]
+        for _ in 0..<4 where !source.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(source.isHittable)
+        source.tap()
+        let cash = app.buttons["Cash"]
+        XCTAssertTrue(cash.waitForExistence(timeout: 5))
+        cash.tap()
+        let cashSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Cash"), object: source)
+        XCTAssertEqual(XCTWaiter.wait(for: [cashSelected], timeout: 5), .completed)
+        source.tap()
+        let walletOption = app.buttons["Test Wallet"]
+        XCTAssertTrue(walletOption.waitForExistence(timeout: 5))
+        walletOption.tap()
+        let walletSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Test Wallet"), object: source)
+        XCTAssertEqual(XCTWaiter.wait(for: [walletSelected], timeout: 5), .completed)
+        let saveTransaction = app.buttons["Save Transaction"]
+        for _ in 0..<4 where !saveTransaction.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(saveTransaction.isHittable)
+        saveTransaction.tap()
+        let transactionClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["New Transaction"])
+        XCTAssertEqual(XCTWaiter.wait(for: [transactionClosed], timeout: 8), .completed)
         app.tabBars.buttons["Accounts"].tap()
-        let row = app.staticTexts["Test Wallet"]
-        for _ in 0..<4 where !row.isHittable { app.scrollViews.firstMatch.swipeUp() }
-        row.tap()
+        let wallet = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "accounts.row.", "Test Wallet")).firstMatch
+        for _ in 0..<4 where !wallet.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(wallet.isHittable)
+        let rowID = wallet.identifier
+        XCTAssertTrue(wallet.label.contains("RM 9.99"))
+        wallet.tap()
+        XCTAssertTrue(app.navigationBars["Edit Account"].waitForExistence(timeout: 5))
         let edit = app.textFields["Account Name"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
         edit.tap(); edit.press(forDuration: 1)
         app.menuItems["Select All"].tap(); edit.typeText("Renamed Wallet")
         app.toolbars.buttons["Done"].tap()
         for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
         app.buttons["Save Account"].tap()
+        let editClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Edit Account"])
+        XCTAssertEqual(XCTWaiter.wait(for: [editClosed], timeout: 8), .completed)
         app.terminate(); app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Accounts"].tap()
-        XCTAssertTrue(app.staticTexts["Renamed Wallet"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "9.99")).firstMatch.exists)
+        let persistedRow = app.buttons[rowID]
+        for _ in 0..<4 where !persistedRow.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(persistedRow.waitForExistence(timeout: 8))
+        XCTAssertTrue(persistedRow.label.contains("Renamed Wallet"))
+        XCTAssertTrue(persistedRow.label.contains("RM 9.99"))
     }
 
     @MainActor
