@@ -709,7 +709,13 @@ private struct PocketTransactionSheet: View {
 
     private func accountMenu(selection: Binding<UUID>, name: String) -> some View {
         Menu {
-            Picker(name, selection: selection) { ForEach(name == "Destination" ? accounts : accounts.filter { $0.type.lowercased() != "investment" }) { Text($0.name).tag($0.id) } }
+            Picker(name, selection: selection) {
+                ForEach(name == "Destination" ? accounts : accounts.filter { $0.type.lowercased() != "investment" }) { option in
+                    Text(option.name)
+                        .accessibilityIdentifier("transaction.account.option." + name + "." + option.id.uuidString)
+                        .tag(option.id)
+                }
+            }
         } label: {
             HStack {
                 Label(accounts.first(where: { $0.id == selection.wrappedValue })?.name ?? "Select account", systemImage: "wallet.bifold.fill")

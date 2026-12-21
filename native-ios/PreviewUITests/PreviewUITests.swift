@@ -253,12 +253,13 @@ final class PreviewUITests: XCTestCase {
     @MainActor
     func testAccountsAndGoalsDarkAppearance() {
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-dark", "YES"]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-dark", "YES", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage1Dark." + UUID().uuidString]
         app.launch()
         let accounts = app.tabBars.buttons["Accounts"]
         XCTAssertTrue(accounts.waitForExistence(timeout: 15))
         accounts.tap()
-        assertSelected(accounts)
+        XCTAssertTrue(app.buttons["Add Account"].waitForExistence(timeout: 15))
+        assertSelected(app.tabBars.buttons["Accounts"])
         sleep(12)
         capture("22-accounts-dark")
         app.buttons["Set Goals"].tap()
@@ -287,6 +288,16 @@ final class PreviewUITests: XCTestCase {
         app.buttons["Save Account"].tap()
         let accountSheetClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Add Account"])
         XCTAssertEqual(XCTWaiter.wait(for: [accountSheetClosed], timeout: 8), .completed)
+        let cashRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "accounts.row.", "Cash")).firstMatch
+        let walletRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "accounts.row.", "Test Wallet")).firstMatch
+        for _ in 0..<4 where !walletRow.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(walletRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(cashRow.waitForExistence(timeout: 5))
+        let rowID = walletRow.identifier
+        let walletID = String(rowID.dropFirst("accounts.row.".count))
+        let cashID = String(cashRow.identifier.dropFirst("accounts.row.".count))
+        XCTAssertNotNil(UUID(uuidString: walletID))
+        XCTAssertNotNil(UUID(uuidString: cashID))
         app.tabBars.buttons["Add"].tap()
         XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 8))
         let amount = app.textFields["Amount (MYR)"]
@@ -296,13 +307,13 @@ final class PreviewUITests: XCTestCase {
         for _ in 0..<4 where !source.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(source.isHittable)
         source.tap()
-        let cash = app.buttons["Cash"]
+        let cash = app.buttons["transaction.account.option.Account." + cashID]
         XCTAssertTrue(cash.waitForExistence(timeout: 5))
         cash.tap()
         let cashSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Cash"), object: source)
         XCTAssertEqual(XCTWaiter.wait(for: [cashSelected], timeout: 5), .completed)
         source.tap()
-        let walletOption = app.buttons["Test Wallet"]
+        let walletOption = app.buttons["transaction.account.option.Account." + walletID]
         XCTAssertTrue(walletOption.waitForExistence(timeout: 5))
         walletOption.tap()
         let walletSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Test Wallet"), object: source)
@@ -317,7 +328,7 @@ final class PreviewUITests: XCTestCase {
         let wallet = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "accounts.row.", "Test Wallet")).firstMatch
         for _ in 0..<4 where !wallet.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(wallet.isHittable)
-        let rowID = wallet.identifier
+        XCTAssertEqual(wallet.identifier, rowID)
         XCTAssertTrue(wallet.label.contains("RM 9.99"))
         wallet.tap()
         XCTAssertTrue(app.navigationBars["Edit Account"].waitForExistence(timeout: 5))
@@ -330,6 +341,10 @@ final class PreviewUITests: XCTestCase {
         app.buttons["Save Account"].tap()
         let editClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Edit Account"])
         XCTAssertEqual(XCTWaiter.wait(for: [editClosed], timeout: 8), .completed)
+        let renamedRow = app.buttons[rowID]
+        XCTAssertTrue(renamedRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(renamedRow.label.contains("Renamed Wallet"))
+        XCTAssertTrue(renamedRow.label.contains("RM 9.99"))
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Accounts"].tap()
