@@ -137,7 +137,8 @@ struct PocketTabs: View {
     }
     @State private var ledger: Stage1Ledger?
     @State private var storageError: String?
-    @AppStorage("smart-pocket-native-parity-lazy") private var lazyMode = false
+    @AppStorage("smart-pocket-native-parity-lazy") private var legacyLazyMode = false
+    private var lazyMode: Bool { ledger?.lazyMode ?? legacyLazyMode }
     @AppStorage("smart-pocket-native-parity-dark") private var isDark = false
     @AppStorage("smart-pocket-native-parity-budget") private var budgetMajor = 500.0
     @State private var selection = Destination.home
@@ -225,6 +226,17 @@ struct PocketTabs: View {
         do { try Stage1Store(defaults: ledgerDefaults).save(candidate); ledger = candidate }
         catch { storageError = "Unable to save ledger. Your existing data has been preserved." }
     }
+    private func switchMode(_ lazy: Bool) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do {
+            try candidate.switchMode(lazy: lazy)
+            try Stage1Store(defaults: ledgerDefaults).save(candidate)
+            ledger = candidate
+            return nil
+        } catch {
+            return "Unable to switch mode. Your existing data has been preserved."
+        }
+    }
     private var statsEntries: [PocketSecondaryEntry] {
         entries.filter { $0.kind != .transfer }.map { entry in
             .init(id: entry.id, date: entry.date, category: entry.category?.rawValue ?? "Other", amount: Double(entry.minorUnits) / 100, isIncome: entry.kind == .income)
@@ -258,7 +270,7 @@ struct PocketTabs: View {
                 NavigationStack { PocketStatsScreen(entries: statsEntries, budget: budgetMajor, onBack: { selection = .home }) }
             } label: { tabLabel("Stats", selection == .stats ? "chart.pie.fill" : "chart.pie") }
             Tab(value: Destination.settings) {
-                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, onMode: { lazyMode = $0 }, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }, savingsFallback: fallbackBinding) }
+                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, mode: Binding(get: { lazyMode }, set: { _ in }), onMode: switchMode, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }, savingsFallback: fallbackBinding) }
             } label: { tabLabel("Settings", selection == .settings ? "gearshape.fill" : "gearshape") }
         }
         .onAppear {
@@ -296,17 +308,7 @@ struct PocketTabs: View {
                 }
                 .presentationDragIndicator(.visible)
             case .operatingMode:
-                NavigationStack {
-                    Form {
-                        Section("Choose how you enter transactions") {
-                            Toggle("Lazy Mode", isOn: $lazyMode)
-                            Text("Detailed shows all fields. Lazy keeps the quick-entry fields up front.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }.navigationTitle("Operating Mode")
-                }
-                .presentationDetents([.medium])
+                SecondaryModeEditor(lazy: Binding(get: { lazyMode }, set: { _ in }), onChange: switchMode)
                 .presentationDragIndicator(.visible)
             case .previewInfo:
                 NavigationStack {

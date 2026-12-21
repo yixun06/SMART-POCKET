@@ -59,6 +59,12 @@ struct Stage1Ledger: Codable, Equatable {
     var accounts: [Stage1Account]
     var entries: [Stage1Entry]
     var allowSavingsFallback: Bool? = nil
+    var lazyMode: Bool? = nil
+
+    mutating func switchMode(lazy: Bool) throws {
+        _ = try balances()
+        lazyMode = lazy
+    }
 
     static func tag(_ value: String) -> String { value.lowercased().replacingOccurrences(of: " ", with: "_") }
 

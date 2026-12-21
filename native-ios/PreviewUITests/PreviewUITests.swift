@@ -4,6 +4,24 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
+    func testOperatingModeSwitchPersistsAcrossRelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2B2." + UUID().uuidString]
+        app.launch()
+        app.buttons["Operating mode"].tap()
+        XCTAssertTrue(app.staticTexts["Current: Detailed Mode"].waitForExistence(timeout: 5))
+        app.buttons["Lazy Mode"].tap()
+        app.buttons["Switch to Lazy Mode"].tap()
+        XCTAssertTrue(app.staticTexts["Switched to Lazy Mode"].waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(app.staticTexts["Current: Lazy Mode"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        app.buttons["Operating mode"].tap()
+        XCTAssertTrue(app.staticTexts["Current: Lazy Mode"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testSavingsFallbackSettingPersistsAfterRelaunch() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-stage1-test-suite", "Stage2B." + UUID().uuidString]

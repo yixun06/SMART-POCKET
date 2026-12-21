@@ -1,6 +1,44 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testModeTransitionPreservesHistoryAndPersists() throws {
+        let suite = "Stage2B2." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let daily = UUID(), savings = UUID(), transaction = UUID()
+        var ledger = Stage1Ledger(accounts: [
+            .init(id: daily, name: "Daily", liquid: true, openingMinor: 500),
+            .init(id: savings, name: "Savings", liquid: true, openingMinor: 200, bucket: "Savings")], entries: [])
+        try ledger.addLazy(id: transaction, minor: 101, kind: .expense, date: Date())
+        ledger.allowSavingsFallback = true
+        let history = ledger.entries, accounts = ledger.accounts, balances = try ledger.balances()
+        let oldBytes = try JSONEncoder().encode(ledger)
+        defaults.set(oldBytes, forKey: Stage1Store.stage2Key)
+        let store = Stage1Store(defaults: defaults)
+        ledger = try store.load()
+        try ledger.switchMode(lazy: false)
+        try store.save(ledger)
+        var restored = try store.load()
+        XCTAssertEqual(restored.lazyMode, false)
+        XCTAssertEqual(restored.entries, history)
+        XCTAssertEqual(restored.accounts, accounts)
+        XCTAssertEqual(try restored.balances(), balances)
+        XCTAssertEqual(restored.allowSavingsFallback, true)
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.stage2Key), oldBytes)
+        try restored.switchMode(lazy: true)
+        try restored.addLazy(id: UUID(), minor: 1, kind: .income, date: Date())
+        try store.save(restored)
+        XCTAssertEqual(try store.load(), restored)
+        XCTAssertEqual(try restored.balances()[savings], 201)
+    }
+
+    func testModeTransitionRejectsInvalidHistoryAtomically() throws {
+        var ledger = Stage1Ledger(accounts: [], entries: [Stage1Entry(id: UUID(), title: "Old", minor: 1, kind: .expense, accountID: UUID(), targetID: nil, category: nil, date: Date())])
+        let before = ledger
+        XCTAssertThrowsError(try ledger.switchMode(lazy: true))
+        XCTAssertEqual(ledger, before)
+    }
+
     func testStage2BConfigurationOrderingAndV3Preservation() throws {
         let suite = "Stage2B." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

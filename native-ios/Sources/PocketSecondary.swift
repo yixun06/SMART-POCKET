@@ -724,14 +724,15 @@ struct PocketStatsScreen: View {
 struct PocketSettingsScreen: View {
     var currency = "RM"
     var onDarkMode: ((Bool) -> Void)? = nil
-    var onMode: ((Bool) -> Void)? = nil
+    var mode: Binding<Bool> = .constant(false)
+    var onMode: ((Bool) -> String?)? = nil
     var onBudget: ((Double) -> Void)? = nil
     var onBack: (() -> Void)? = nil
     var savingsFallback: Binding<Bool> = .constant(false)
 
     @State private var displayName = "Smart Pocket"
     @State private var dark = false
-    @State private var lazy = false
+    private var lazy: Bool { mode.wrappedValue }
     @State private var monthlyBudget = 500.0
     @State private var budgetDraft = ""
     @State private var showBudget = false
@@ -843,7 +844,7 @@ struct PocketSettingsScreen: View {
             case .recurring:
                 SecondaryRecurringEditor(items: $recurring, currency: currency)
             case .mode:
-                SecondaryModeEditor(lazy: $lazy, onChange: onMode)
+                SecondaryModeEditor(lazy: mode, onChange: onMode)
             }
         }
     }
@@ -1069,10 +1070,11 @@ private struct SecondaryRecurringForm: View {
     }
 }
 
-private struct SecondaryModeEditor: View {
+struct SecondaryModeEditor: View {
     @Binding var lazy: Bool
-    var onChange: ((Bool) -> Void)?
+    var onChange: ((Bool) -> String?)?
     @State private var proposed: Bool?
+    @State private var result: String?
 
     var body: some View {
         SecondarySheet(title: "Operating Mode") {
@@ -1087,9 +1089,18 @@ private struct SecondaryModeEditor: View {
                 Spacer()
             }.padding(18)
         }
+        .alert("Operating Mode", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) {
+            Button("OK") { result = nil }
+        } message: { Text(result ?? "") }
         .confirmationDialog("Confirm mode switch", isPresented: Binding(get: { proposed != nil }, set: { if !$0 { proposed = nil } }), titleVisibility: .visible) {
             Button(proposed == true ? "Switch to Lazy Mode" : "Switch to Detailed Mode") {
-                if let proposed { lazy = proposed; onChange?(proposed) }
+                if let proposed {
+                    if let onChange {
+                        result = onChange(proposed) ?? "Switched to \(proposed ? "Lazy" : "Detailed") Mode"
+                    } else {
+                        lazy = proposed
+                    }
+                }
                 proposed = nil
             }
             Button("Cancel", role: .cancel) { proposed = nil }
