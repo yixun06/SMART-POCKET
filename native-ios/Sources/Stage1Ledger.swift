@@ -1,0 +1,168 @@
+import Foundation
+
+// Stage 1 domain core. Balances are opening balances plus ledger effects, never both
+// a mutable current balance and the same transaction effects.
+struct Stage1Account: Codable, Equatable, Identifiable {
+    var id: UUID
+    var name: String
+    var liquid: Bool
+    var openingMinor: Int64
+    var provider: String = ""
+    var type: String = "Bank"
+    var bucket: String = "Daily Use"
+
+    init(id: UUID, name: String, liquid: Bool, openingMinor: Int64, provider: String = "", type: String = "Bank", bucket: String = "Daily Use") {
+        self.id = id; self.name = name; self.liquid = liquid; self.openingMinor = openingMinor
+        self.provider = provider; self.type = type; self.bucket = bucket
+    }
+    enum CodingKeys: String, CodingKey { case id, name, liquid, openingMinor, provider, type, bucket }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        liquid = try c.decode(Bool.self, forKey: .liquid)
+        openingMinor = try c.decode(Int64.self, forKey: .openingMinor)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? (liquid ? "Bank" : "Investment")
+        bucket = try c.decodeIfPresent(String.self, forKey: .bucket) ?? "Daily Use"
+    }
+}
+
+enum Stage1Kind: String, Codable { case expense = "Expense", income = "Income", transfer = "Transfer" }
+
+struct Stage1Entry: Codable, Equatable, Identifiable {
+    var id: UUID
+    var title: String
+    var minor: Int64
+    var kind: Stage1Kind
+    var accountID: UUID
+    var targetID: UUID?
+    var category: String?
+    var date: Date
+}
+
+enum Stage1Error: Error, Equatable {
+    case corruptData, invalidAmount, missingAccount, ineligibleAccount, sameAccount, insufficientFunds, overflow
+}
+
+struct Stage1Ledger: Codable, Equatable {
+    var accounts: [Stage1Account]
+    var entries: [Stage1Entry]
+
+    var eligibleAccounts: [Stage1Account] { accounts.filter(\.liquid) }
+
+    static func parseMinor(_ text: String) -> Int64? {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2, !parts[0].isEmpty,
+              parts.allSatisfy({ $0.allSatisfy({ $0.isASCII && $0.isNumber }) }),
+              parts.count == 1 || (1...2).contains(parts[1].count),
+              let whole = Int64(parts[0]) else { return nil }
+        let fraction = parts.count == 2 ? String(parts[1]) : ""
+        guard let cents = Int64((fraction + "00").prefix(2)) else { return nil }
+        let (scaled, overflow) = whole.multipliedReportingOverflow(by: 100)
+        guard !overflow else { return nil }
+        let (result, sumOverflow) = scaled.addingReportingOverflow(cents)
+        return sumOverflow ? nil : result
+    }
+
+    // Computes into a temporary value; the caller only commits after all checks pass.
+    func balances() throws -> [UUID: Int64] {
+        var result: [UUID: Int64] = [:]
+        for account in accounts {
+            guard result[account.id] == nil, account.openingMinor >= 0 else { throw Stage1Error.corruptData }
+            result[account.id] = account.openingMinor
+        }
+        for entry in entries {
+            guard entry.minor > 0, result[entry.accountID] != nil else { throw Stage1Error.corruptData }
+            func add(_ id: UUID, _ delta: Int64) throws {
+                guard let current = result[id] else { throw Stage1Error.missingAccount }
+                let (value, overflow) = current.addingReportingOverflow(delta)
+                guard !overflow else { throw Stage1Error.overflow }
+                result[id] = value
+            }
+            switch entry.kind {
+            case .expense: try add(entry.accountID, -entry.minor)
+            case .income: try add(entry.accountID, entry.minor)
+            case .transfer:
+                guard let target = entry.targetID, target != entry.accountID else { throw Stage1Error.sameAccount }
+                try add(entry.accountID, -entry.minor)
+                try add(target, entry.minor)
+            }
+        }
+        return result
+    }
+
+    mutating func upsert(_ entry: Stage1Entry) throws {
+        guard entry.minor > 0 else { throw Stage1Error.invalidAmount }
+        guard let source = accounts.first(where: { $0.id == entry.accountID }) else { throw Stage1Error.missingAccount }
+        if entry.kind == .expense && source.type.lowercased() == "investment" { throw Stage1Error.ineligibleAccount }
+        if entry.kind == .transfer {
+            guard let targetID = entry.targetID, accounts.contains(where: { $0.id == targetID }) else { throw Stage1Error.missingAccount }
+            guard targetID != entry.accountID else { throw Stage1Error.sameAccount }
+        }
+        var candidate = self
+        candidate.entries.removeAll { $0.id == entry.id }
+        candidate.entries.append(entry)
+        let totals = try candidate.balances()
+        let previous = try balances()
+        guard totals.allSatisfy({ $0.value >= 0 || $0.value >= (previous[$0.key] ?? 0) }) else { throw Stage1Error.insufficientFunds }
+        self = candidate
+    }
+}
+
+// Never replace bytes that fail to decode. The caller can surface the error and
+// retain both the old and new keys for recovery.
+struct Stage1Store {
+    static let key = "smart-pocket-native-parity-state-v2"
+    static let legacyKey = "smart-pocket-native-parity-ledger-v1"
+    let defaults: UserDefaults
+
+    private struct LegacyEntry: Decodable {
+        var id: UUID; var title: String; var minorUnits: Int64; var kind: Stage1Kind
+        var account: String; var target: String?; var category: String?; var date: Date
+    }
+
+    func load() throws -> Stage1Ledger {
+        if defaults.object(forKey: Self.key) != nil {
+            guard let data = defaults.data(forKey: Self.key) else { throw Stage1Error.corruptData }
+            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil else { throw Stage1Error.corruptData }
+            return state
+        }
+        let names = ["Maybank Savings", "Cash", "Touch ’n Go eWallet"]
+        let opening: [Int64] = [430000, 24000, 93000]
+        let providers = ["Maybank", "Cash", "Touch ’n Go"]
+        let types = ["Bank", "Cash", "Ewallet"]
+        let accounts = names.indices.map { Stage1Account(id: UUID(), name: names[$0], liquid: true, openingMinor: opening[$0], provider: providers[$0], type: types[$0], bucket: $0 == 0 ? "Savings" : "Daily Use") }
+        var entries: [Stage1Entry] = []
+        if defaults.object(forKey: Self.legacyKey) != nil {
+            guard let data = defaults.data(forKey: Self.legacyKey) else { throw Stage1Error.corruptData }
+            if !data.isEmpty {
+            guard let legacy = try? JSONDecoder().decode([LegacyEntry].self, from: data) else { throw Stage1Error.corruptData }
+            for item in legacy {
+                guard let source = accounts.first(where: { $0.name == item.account }) else { throw Stage1Error.corruptData }
+                let target = item.target.flatMap { name in accounts.first(where: { $0.name == name })?.id }
+                guard item.target == nil || target != nil else { throw Stage1Error.corruptData }
+                entries.append(Stage1Entry(id: item.id, title: item.title, minor: item.minorUnits, kind: item.kind, accountID: source.id, targetID: target, category: item.category, date: item.date))
+            }
+        }
+        }
+        if defaults.object(forKey: Self.legacyKey) == nil || defaults.data(forKey: Self.legacyKey)?.isEmpty == true {
+            entries = [
+                Stage1Entry(id: UUID(), title: "Groceries", minor: 2570, kind: .expense, accountID: accounts[2].id, targetID: nil, category: "Food", date: Date().addingTimeInterval(-5400)),
+                Stage1Entry(id: UUID(), title: "Train ride", minor: 200, kind: .expense, accountID: accounts[2].id, targetID: nil, category: "Transport", date: Date().addingTimeInterval(-87000)),
+                Stage1Entry(id: UUID(), title: "Lunch", minor: 1150, kind: .expense, accountID: accounts[1].id, targetID: nil, category: "Food", date: Date().addingTimeInterval(-173400)),
+                Stage1Entry(id: UUID(), title: "Freelance", minor: 12000, kind: .income, accountID: accounts[0].id, targetID: nil, category: "Salary", date: Date().addingTimeInterval(-260000))
+            ]
+        }
+        let state = Stage1Ledger(accounts: accounts, entries: entries)
+        _ = try state.balances()
+        try save(state)
+        return state
+    }
+
+    func save(_ state: Stage1Ledger) throws {
+        _ = try state.balances()
+        let data = try JSONEncoder().encode(state)
+        defaults.set(data, forKey: Self.key)
+    }
+}

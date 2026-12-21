@@ -21,7 +21,9 @@ targets:
   SmartPocketPreviewUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [PreviewUITests]
+    sources:
+      - PreviewUITests
+      - path: Sources/Stage1Ledger.swift
     dependencies:
       - target: SmartPocketNative
     settings:

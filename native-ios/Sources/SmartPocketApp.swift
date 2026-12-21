@@ -85,21 +85,12 @@ struct PocketEntry: Codable, Identifiable, Equatable {
     var title: String
     var minorUnits: Int
     var kind: EntryKind
-    var account: PocketAccount
-    var target: PocketAccount? = nil
+    var account: UUID
+    var target: UUID? = nil
     var category: PocketCategory? = nil
     var date = Date()
     var signedAmount: Int { kind == .income ? minorUnits : (kind == .expense ? -minorUnits : 0) }
-    func impact(on account: PocketAccount) -> Int {
-        if kind == .transfer { return self.account == account ? -minorUnits : (target == account ? minorUnits : 0) }
-        return self.account == account ? signedAmount : 0
-    }
-    static let samples: [Self] = [
-        .init(title: "Groceries", minorUnits: 2570, kind: .expense, account: .wallet, category: .food, date: Date().addingTimeInterval(-5400)),
-        .init(title: "Train ride", minorUnits: 200, kind: .expense, account: .wallet, category: .transit, date: Date().addingTimeInterval(-87000)),
-        .init(title: "Lunch", minorUnits: 1150, kind: .expense, account: .cash, category: .food, date: Date().addingTimeInterval(-173400)),
-        .init(title: "Freelance", minorUnits: 12000, kind: .income, account: .bank, category: .salary, date: Date().addingTimeInterval(-260000))
-    ]
+
 }
 func ringgit(_ minorUnits: Int) -> String {
     let value = (Decimal(abs(minorUnits)) / 100).formatted(.number.precision(.fractionLength(2)).locale(Locale(identifier: "en_MY")))
@@ -144,15 +135,11 @@ struct PocketTabs: View {
             }
         }
     }
-    @AppStorage("smart-pocket-native-parity-ledger-v1") private var saved = Data()
+    @State private var ledger: Stage1Ledger?
+    @State private var storageError: String?
     @AppStorage("smart-pocket-native-parity-lazy") private var lazyMode = false
     @AppStorage("smart-pocket-native-parity-dark") private var isDark = false
     @AppStorage("smart-pocket-native-parity-budget") private var budgetMajor = 500.0
-    @State private var baseAccounts: [PocketSecondaryAccount] = [
-        .init(name: PocketAccount.bank.rawValue, provider: "Maybank", type: "Bank", bucket: "Savings", balance: 4300),
-        .init(name: PocketAccount.cash.rawValue, provider: "Cash", type: "Cash", bucket: "Daily Use", balance: 240),
-        .init(name: PocketAccount.wallet.rawValue, provider: "Touch ’n Go", type: "Ewallet", bucket: "Daily Use", balance: 930)
-    ]
     @State private var selection = Destination.home
     private var tabSelection: Binding<Destination> {
         Binding(get: { selection }, set: { next in
@@ -168,34 +155,51 @@ struct PocketTabs: View {
     @State private var ledgerEdit: PocketEntry?
 
     private var entries: [PocketEntry] {
-        guard !saved.isEmpty else { return PocketEntry.samples }
-        return (try? JSONDecoder().decode([PocketEntry].self, from: saved)) ?? []
+        (ledger?.entries ?? []).compactMap { e in
+            guard let kind = EntryKind(rawValue: e.kind.rawValue), let amount = Int(exactly: e.minor) else { return nil }
+            return PocketEntry(id: e.id, title: e.title, minorUnits: amount, kind: kind, account: e.accountID, target: e.targetID, category: e.category.flatMap(PocketCategory.init(rawValue:)), date: e.date)
+        }
     }
     private var month: [PocketEntry] {
         entries.filter { Calendar.current.isDate($0.date, equalTo: Date(), toGranularity: .month) }
     }
-    private var balance: Int {
-        adjustedAccounts.filter(\.liquid).reduce(0) { $0 + Int(($1.balance * 100).rounded()) }
-    }
     private var adjustedAccounts: [PocketSecondaryAccount] {
-        baseAccounts.map { source in
-            var result = source
-            if let account = PocketAccount(rawValue: source.name) {
-                result.balance += Double(entries.reduce(0) { $0 + $1.impact(on: account) }) / 100
-            }
-            return result
+        guard let ledger, let balances = try? ledger.balances() else { return [] }
+        return ledger.accounts.map { a in
+            PocketSecondaryAccount(id: a.id, name: a.name, provider: a.provider, type: a.type, bucket: a.bucket, balance: Double(balances[a.id] ?? 0) / 100, liquid: a.liquid)
         }
+    }
+    private var balance: Int {
+        guard let ledger, let balances = try? ledger.balances() else { return 0 }
+        return ledger.accounts.filter(\.liquid).reduce(0) { $0 + Int(balances[$1.id] ?? 0) }
     }
     private var accountsBinding: Binding<[PocketSecondaryAccount]> {
         Binding(get: { adjustedAccounts }, set: { next in
-            baseAccounts = next.map { source in
-                var result = source
-                if let account = PocketAccount(rawValue: source.name) {
-                    result.balance -= Double(entries.reduce(0) { $0 + $1.impact(on: account) }) / 100
+            guard var candidate = ledger, storageError == nil else { return }
+            for item in next {
+                if let index = candidate.accounts.firstIndex(where: { $0.id == item.id }) {
+                    candidate.accounts[index].name = item.name
+                    candidate.accounts[index].provider = item.provider
+                    candidate.accounts[index].type = item.type
+                    candidate.accounts[index].bucket = item.bucket
+                    candidate.accounts[index].liquid = item.liquid
+                } else {
+                    guard let minor = item.enteredMinor else { storageError = "Invalid account balance."; return }
+                    candidate.accounts.append(Stage1Account(id: item.id, name: item.name, liquid: item.liquid, openingMinor: minor, provider: item.provider, type: item.type, bucket: item.bucket))
                 }
-                return result
             }
+            persist(candidate)
         })
+    }
+    private var ledgerDefaults: UserDefaults {
+        let args = ProcessInfo.processInfo.arguments
+        if let index = args.firstIndex(of: "-stage1-test-suite"), index + 1 < args.count,
+           let isolated = UserDefaults(suiteName: args[index + 1]) { return isolated }
+        return .standard
+    }
+    private func persist(_ candidate: Stage1Ledger) {
+        do { try Stage1Store(defaults: ledgerDefaults).save(candidate); ledger = candidate }
+        catch { storageError = "Unable to save ledger. Your existing data has been preserved." }
     }
     private var statsEntries: [PocketSecondaryEntry] {
         entries.filter { $0.kind != .transfer }.map { entry in
@@ -233,6 +237,15 @@ struct PocketTabs: View {
                 NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, onMode: { lazyMode = $0 }, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }) }
             } label: { tabLabel("Settings", selection == .settings ? "gearshape.fill" : "gearshape") }
         }
+        .onAppear {
+            guard ledger == nil && storageError == nil else { return }
+            do { ledger = try Stage1Store(defaults: ledgerDefaults).load() }
+            catch { storageError = "Unable to load your ledger. Existing data has been preserved; saving is disabled." }
+        }
+        .safeAreaInset(edge: .top) {
+            if let storageError { Text(storageError).font(.footnote).foregroundStyle(.white).padding(8).frame(maxWidth: .infinity).background(Color.red) }
+        }
+        .disabled(storageError != nil)
         .preferredColorScheme(isDark ? .dark : nil)
         .fullScreenCover(isPresented: $showingLedger) {
             NavigationStack {
@@ -244,13 +257,13 @@ struct PocketTabs: View {
                     }
             }
             .sheet(item: $ledgerEdit) { entry in
-                PocketTransactionSheet(entry: entry, editing: true, lazyMode: lazyMode, onSave: saveEntry)
+                PocketTransactionSheet(entry: entry, editing: true, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], onSave: saveEntry)
             }
         }
         .sheet(item: $modal) { item in
             switch item {
             case .transaction(let existing):
-                PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode, onSave: saveEntry)
+                PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], onSave: saveEntry)
             case .shortcuts:
                 NavigationStack {
                     List(Shortcut.examples) { shortcut in
@@ -289,10 +302,14 @@ struct PocketTabs: View {
         }
     }
 
-    private func saveEntry(_ next: PocketEntry) {
-        var result = entries.filter { $0.id != next.id }
-        result.append(next)
-        if let bytes = try? JSONEncoder().encode(result) { saved = bytes }
+    private func saveEntry(_ next: PocketEntry) -> String? {
+        guard var candidate = ledger, storageError == nil, let kind = Stage1Kind(rawValue: next.kind.rawValue) else { return "Ledger is unavailable." }
+        do {
+            try candidate.upsert(Stage1Entry(id: next.id, title: next.title, minor: Int64(next.minorUnits), kind: kind, accountID: next.account, targetID: next.target, category: next.category?.rawValue, date: next.date))
+            persist(candidate)
+            return storageError
+        } catch Stage1Error.insufficientFunds { return "Insufficient balance." }
+        catch { return "This transaction could not be saved. Check the account and amount." }
     }
 
     private var dashboard: some View {
@@ -317,7 +334,7 @@ struct PocketTabs: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 14) {
                         ForEach(Shortcut.examples) { shortcut in
                             Button {
-                                modal = .transaction(PocketEntry(title: shortcut.name, minorUnits: shortcut.amount, kind: shortcut.kind, account: .wallet, category: shortcut.category))
+                                modal = .transaction(PocketEntry(title: shortcut.name, minorUnits: shortcut.amount, kind: shortcut.kind, account: ledger?.eligibleAccounts.last?.id ?? UUID(), category: shortcut.category))
                             } label: {
                                 VStack(spacing: 6) {
                                     Image(systemName: shortcut.category.icon)
@@ -490,8 +507,8 @@ private struct PocketTransactionSheet: View {
     @FocusState private var focusedField: Field?
     @State private var kind: EntryKind
     @State private var category: PocketCategory
-    @State private var account: PocketAccount
-    @State private var target: PocketAccount
+    @State private var account: UUID
+    @State private var target: UUID
     @State private var date: Date
     @State private var note: String
     @State private var amount: String
@@ -499,27 +516,28 @@ private struct PocketTransactionSheet: View {
     let lazyMode: Bool
     let entry: PocketEntry?
     let editing: Bool
-    let onSave: (PocketEntry) -> Void
+    let accounts: [Stage1Account]
+    @State private var saveError: String?
+    let onSave: (PocketEntry) -> String?
 
-    init(entry: PocketEntry?, editing: Bool, lazyMode: Bool, onSave: @escaping (PocketEntry) -> Void) {
+    init(entry: PocketEntry?, editing: Bool, lazyMode: Bool, accounts: [Stage1Account], onSave: @escaping (PocketEntry) -> String?) {
         self.entry = entry
+        self.accounts = accounts
         self.lazyMode = lazyMode
         self.editing = editing
         self.onSave = onSave
         self._kind = State(initialValue: entry?.kind ?? .expense)
         self._category = State(initialValue: entry?.category ?? .bills)
-        self._account = State(initialValue: entry?.account ?? .wallet)
-        self._target = State(initialValue: entry?.target ?? .bank)
+        self._account = State(initialValue: entry?.account ?? accounts.filter { $0.type.lowercased() != "investment" }.last?.id ?? UUID())
+        self._target = State(initialValue: entry?.target ?? accounts.first?.id ?? UUID())
         self._date = State(initialValue: entry?.date ?? .now)
         self._note = State(initialValue: entry?.title ?? "")
         self._amount = State(initialValue: entry.map { (Decimal($0.minorUnits) / 100).description } ?? "")
     }
 
     private var cents: Int? {
-        let number = amount.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
-        guard number.range(of: #"^[0-9]{1,7}(\.[0-9]{1,2})?$"#, options: .regularExpression) != nil,
-              let value = Decimal(string: number, locale: Locale(identifier: "en_US_POSIX")), value > 0 else { return nil }
-        return NSDecimalNumber(decimal: value * 100).intValue
+        guard let value = Stage1Ledger.parseMinor(amount.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")), value > 0 else { return nil }
+        return Int(exactly: value)
     }
     private var kinds: [PocketCategory] {
         kind == .income ? [.salary, .education, .other] : [.bills, .education, .food, .gadget]
@@ -597,6 +615,7 @@ private struct PocketTransactionSheet: View {
                 }.padding(18)
                 }
             }
+            .alert("Unable to save", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "") }
             .scrollDismissesKeyboard(.interactively)
             .background(PocketPalette.canvas)
             .navigationTitle(editing ? "Edit Transaction" : "New Transaction")
@@ -616,8 +635,7 @@ private struct PocketTransactionSheet: View {
                     guard let cents, kind != .transfer || account != target else { return }
                     let label = note.trimmingCharacters(in: .whitespacesAndNewlines)
                     let next = PocketEntry(id: entry?.id ?? UUID(), title: label.isEmpty ? (kind == .transfer ? "Transfer" : category.rawValue) : label, minorUnits: cents, kind: kind, account: account, target: kind == .transfer ? target : nil, category: kind == .transfer ? nil : category, date: date)
-                    onSave(next)
-                    dismiss()
+                    if let error = onSave(next) { saveError = error } else { dismiss() }
                 } label: {
                     Text(lazyMode && !editing ? "Add " + kind.rawValue : "Save Transaction").frame(maxWidth: .infinity)
                 }
@@ -684,17 +702,17 @@ private struct PocketTransactionSheet: View {
                     }.buttonStyle(.plain).accessibilityLabel(key == "delete" ? "Delete digit" : key)
                 }
             }
-            Text("Local preview · " + account.rawValue)
+            Text("Local preview · " + (accounts.first(where: { $0.id == account })?.name ?? "No account"))
                 .font(.footnote).foregroundStyle(PocketPalette.muted)
         }.padding(22)
     }
 
-    private func accountMenu(selection: Binding<PocketAccount>, name: String) -> some View {
+    private func accountMenu(selection: Binding<UUID>, name: String) -> some View {
         Menu {
-            Picker(name, selection: selection) { ForEach(PocketAccount.allCases) { Label($0.rawValue, systemImage: $0.icon).tag($0) } }
+            Picker(name, selection: selection) { ForEach(name == "Destination" ? accounts : accounts.filter { $0.type.lowercased() != "investment" }) { Text($0.name).tag($0.id) } }
         } label: {
             HStack {
-                Label(selection.wrappedValue.rawValue, systemImage: selection.wrappedValue.icon)
+                Label(accounts.first(where: { $0.id == selection.wrappedValue })?.name ?? "Select account", systemImage: "wallet.bifold.fill")
                 Spacer()
                 Image(systemName: "chevron.down")
             }.frame(maxWidth: .infinity, alignment: .leading)

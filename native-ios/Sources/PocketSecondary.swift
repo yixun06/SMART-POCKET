@@ -10,6 +10,7 @@ struct PocketSecondaryAccount: Identifiable {
     var bucket: String
     var balance: Double
     var liquid = true
+    var enteredMinor: Int64? = nil
 
     static let sample: [Self] = [
         .init(name: "Cash", provider: "Cash", type: "Cash", bucket: "Daily Use", balance: 0),
@@ -398,8 +399,9 @@ private struct SecondaryAccountEditor: View {
                     TextField("Account Name", text: $account.name)
                     HStack {
                         Text(currency).foregroundStyle(.secondary)
-                        TextField("Balance", text: $amount).keyboardType(.decimalPad).monospacedDigit()
+                        TextField("Balance", text: $amount).keyboardType(.decimalPad).monospacedDigit().disabled(exists)
                     }.font(.title3.weight(.semibold))
+                    if exists { Text("Balance changes are deferred until adjustment entries are supported.").font(.caption).foregroundStyle(.secondary) }
                     Picker("Allocation Tag", selection: $account.bucket) {
                         ForEach(SecondaryPalette.buckets, id: \.self) { Text($0) }
                     }
@@ -421,13 +423,14 @@ private struct SecondaryAccountEditor: View {
                     }
                 }
                 Button("Save Account") {
-                    account.balance = parsedAmount ?? 0
+                    account.enteredMinor = Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount)
+                    account.balance = Double(account.enteredMinor ?? 0) / 100
                     onSave(account)
                     dismiss()
                 }.frame(maxWidth: .infinity)
                     .buttonStyle(.glassProminent)
                     .tint(SecondaryPalette.indigo)
-                    .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!amount.isEmpty && parsedAmount == nil))
+                    .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!exists && Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount) == nil))
             }
             .onAppear {
                 if exists { amount = account.balance.formatted(.number.grouping(.never).precision(.fractionLength(2))) }

@@ -266,6 +266,48 @@ final class PreviewUITests: XCTestCase {
     }
 
     @MainActor
+    func testCustomAccountExpenseRenameAndRelaunch() {
+        let app = XCUIApplication()
+        let suite = "Stage1UI." + UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-stage1-test-suite", suite]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Accounts"].tap()
+        let add = app.buttons["Add Account"]
+        if !add.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        add.tap()
+        let name = app.textFields["Account Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap(); name.typeText("Test Wallet")
+        let balance = app.textFields["Balance"]
+        balance.tap(); balance.typeText("20.00")
+        app.toolbars.buttons["Done"].tap()
+        for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
+        app.buttons["Save Account"].tap()
+        app.tabBars.buttons["Add"].tap()
+        let amount = app.textFields["Amount (MYR)"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 5))
+        amount.tap(); amount.typeText("10.01"); app.toolbars.buttons["Done"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Touch ’n Go")).firstMatch.tap()
+        app.buttons["Test Wallet"].tap()
+        app.buttons["Save Transaction"].tap()
+        app.tabBars.buttons["Accounts"].tap()
+        let row = app.staticTexts["Test Wallet"]
+        for _ in 0..<4 where !row.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        row.tap()
+        let edit = app.textFields["Account Name"]
+        edit.tap(); edit.press(forDuration: 1)
+        app.menuItems["Select All"].tap(); edit.typeText("Renamed Wallet")
+        app.toolbars.buttons["Done"].tap()
+        for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
+        app.buttons["Save Account"].tap()
+        app.terminate(); app.launch()
+        app.tabBars.buttons["Accounts"].tap()
+        XCTAssertTrue(app.staticTexts["Renamed Wallet"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "9.99")).firstMatch.exists)
+    }
+
+    @MainActor
     private func assertSelected(_ tab: XCUIElement) {
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tab)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
