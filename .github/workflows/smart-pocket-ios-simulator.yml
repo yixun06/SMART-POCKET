@@ -2,13 +2,13 @@ name: SwiftUI iPhone simulator preview
 on:
   push:
     branches: [preview/smart-pocket-swiftui]
-    paths: ['native-ios/**', '.github/workflows/smart-pocket-ios-simulator.yml']
+    paths: ['native-ios/**', '.github/workflows/smart-pocket-ios-simulator.yml', '.github/scripts/xcode-crash-summary.py']
 permissions:
   contents: read
 jobs:
   preview:
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: native-ios
@@ -20,6 +20,8 @@ jobs:
         id: sim
         run: |
           set -euo pipefail
+          xcodebuild -version
+          xcrun swift --version
           brew install xcodegen
           xcodegen generate
           xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; entries=[v for k,vs in sorted(d.items(), key=lambda p:tuple(int(x) for x in p[0].split("iOS-")[-1].split("-")) if "iOS-" in p[0] else (), reverse=True) if "iOS-" in k and int(k.split("iOS-")[-1].split("-")[0]) >= 26 for v in vs if v.get("isAvailable") and v["name"].startswith("iPhone")]; assert entries, "No iPhone simulator with iOS 26+"; matching=[e for e in entries if e["name"] in ("iPhone 17 Pro","iPhone 17")]; print("udid="+(matching or entries)[0]["udid"])' >> "$GITHUB_OUTPUT"
@@ -28,7 +30,9 @@ jobs:
           DEVICE: ${{ steps.sim.outputs.udid }}
         run: |
           set -euo pipefail
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO test
+          # Diagnostic hypothesis only; root cause is not established and the Stage2A control is separate.
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO -showBuildSettings | grep '^[[:space:]]*SWIFT_ENABLE_EXPLICIT_MODULES = NO$'
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO test
       - name: Export actual Simulator screenshots
         if: always()
         run: |
@@ -40,7 +44,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p "$RUNNER_TEMP/xcode-crash-reports"
-          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -iname '*XCBBuildService*' -o -iname '*XcodeBuildService*' -o -iname '*swift-build*' \) -exec cp {} "$RUNNER_TEMP/xcode-crash-reports/" \; 2>/dev/null || true
+          python3 ../.github/scripts/xcode-crash-summary.py "$HOME/Library/Logs/DiagnosticReports" "$RUNNER_TEMP/xcode-crash-reports"
       - name: Upload Xcode build service crash reports
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

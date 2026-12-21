@@ -2,7 +2,7 @@ name: SwiftUI iOS compile
 on:
   push:
     branches: [preview/smart-pocket-swiftui]
-    paths: ['native-ios/**', '.github/workflows/smart-pocket-native-preview.yml']
+    paths: ['native-ios/**', '.github/workflows/smart-pocket-native-preview.yml', '.github/scripts/xcode-crash-summary.py']
 permissions:
   contents: read
 jobs:
@@ -19,15 +19,18 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
+          xcrun swift --version
           xcrun --sdk iphoneos --show-sdk-version
           brew install xcodegen
           xcodegen generate
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+          # Diagnostic hypothesis only; the separate Stage2A control remains unchanged.
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO -showBuildSettings | grep '^[[:space:]]*SWIFT_ENABLE_EXPLICIT_MODULES = NO$'
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO build
       - name: Collect Xcode build service crash reports
         if: failure()
         run: |
           mkdir -p "$RUNNER_TEMP/xcode-crash-reports"
-          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -iname '*XCBBuildService*' -o -iname '*XcodeBuildService*' -o -iname '*swift-build*' \) -exec cp {} "$RUNNER_TEMP/xcode-crash-reports/" \; 2>/dev/null || true
+          python3 .github/scripts/xcode-crash-summary.py "$HOME/Library/Logs/DiagnosticReports" "$RUNNER_TEMP/xcode-crash-reports"
       - name: Upload Xcode build service crash reports
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
