@@ -4,6 +4,27 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
+    func testSavingsFallbackSettingPersistsAfterRelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-stage1-test-suite", "Stage2B." + UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Settings"].tap()
+        let toggle = app.switches["settings.savingsFallback"]
+        for _ in 0..<4 where !toggle.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "0")
+        toggle.tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Settings"].tap()
+        for _ in 0..<4 where !toggle.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertEqual(toggle.value as? String, "1")
+    }
+
+    @MainActor
     func testLazySaveAndInsufficientFunds() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2." + UUID().uuidString]

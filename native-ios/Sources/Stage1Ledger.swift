@@ -11,12 +11,13 @@ struct Stage1Account: Codable, Equatable, Identifiable {
     var type: String = "Bank"
     var bucket: String = "Daily Use"
     var isPrimary: Bool? = nil
+    var createdAt: Date? = nil
 
     init(id: UUID, name: String, liquid: Bool, openingMinor: Int64, provider: String = "", type: String = "Bank", bucket: String = "Daily Use") {
         self.id = id; self.name = name; self.liquid = liquid; self.openingMinor = openingMinor
         self.provider = provider; self.type = type; self.bucket = bucket
     }
-    enum CodingKeys: String, CodingKey { case id, name, liquid, openingMinor, provider, type, bucket, isPrimary }
+    enum CodingKeys: String, CodingKey { case id, name, liquid, openingMinor, provider, type, bucket, isPrimary, createdAt }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -27,6 +28,7 @@ struct Stage1Account: Codable, Equatable, Identifiable {
         type = try c.decodeIfPresent(String.self, forKey: .type) ?? (liquid ? "Bank" : "Investment")
         bucket = try c.decodeIfPresent(String.self, forKey: .bucket) ?? "Daily Use"
         isPrimary = try c.decodeIfPresent(Bool.self, forKey: .isPrimary)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
     }
 }
 
@@ -56,6 +58,31 @@ enum Stage1Error: Error, Equatable {
 struct Stage1Ledger: Codable, Equatable {
     var accounts: [Stage1Account]
     var entries: [Stage1Entry]
+    var allowSavingsFallback: Bool? = nil
+
+    static func tag(_ value: String) -> String { value.lowercased().replacingOccurrences(of: " ", with: "_") }
+
+    func orderedAccounts(bucket: String) -> [Stage1Account] {
+        let matching = accounts.enumerated().filter { Self.tag($0.element.bucket) == Self.tag(bucket) && $0.element.type.lowercased() != "investment" }
+        return matching.sorted { a, b in
+            if (a.element.isPrimary == true) != (b.element.isPrimary == true) { return a.element.isPrimary == true }
+            switch (a.element.createdAt, b.element.createdAt) {
+            case (nil, nil): return a.offset < b.offset
+            case (nil, _): return true
+            case (_, nil): return false
+            case let (x?, y?):
+                let xm = Int64(x.timeIntervalSince1970 * 1000), ym = Int64(y.timeIntervalSince1970 * 1000)
+                return xm == ym ? a.element.id.uuidString < b.element.id.uuidString : xm < ym
+            }
+        }.map(\.element)
+    }
+
+    mutating func selectPrimary(_ id: UUID) throws {
+        guard let chosen = accounts.first(where: { $0.id == id }) else { throw Stage1Error.missingAccount }
+        for i in accounts.indices where Self.tag(accounts[i].bucket) == Self.tag(chosen.bucket) {
+            accounts[i].isPrimary = accounts[i].id == id
+        }
+    }
 
     var eligibleAccounts: [Stage1Account] { accounts.filter(\.liquid) }
 
@@ -115,13 +142,12 @@ struct Stage1Ledger: Codable, Equatable {
     }
 
     // Stage 1 has no creation timestamps. Array order preserves its existing account order.
-    mutating func addLazy(id: UUID, minor: Int64, kind: Stage1Kind, date: Date, allowSavingsFallback: Bool = false) throws {
+    mutating func addLazy(id: UUID, minor: Int64, kind: Stage1Kind, date: Date, allowSavingsFallback: Bool? = nil) throws {
         guard minor > 0, kind != .transfer else { throw Stage1Error.invalidAmount }
         guard !entries.contains(where: { $0.id == id }) else { throw Stage1Error.corruptData }
         let current = try balances()
         func pool(_ bucket: String) -> [Stage1Account] {
-            let matching = accounts.filter { $0.bucket.lowercased().replacingOccurrences(of: " ", with: "_") == bucket && $0.type.lowercased() != "investment" }
-            return matching.filter { $0.isPrimary == true } + matching.filter { $0.isPrimary != true }
+            orderedAccounts(bucket: bucket)
         }
         var splits: [Stage1Split] = []
         if kind == .income {
@@ -129,7 +155,7 @@ struct Stage1Ledger: Codable, Equatable {
             splits = [Stage1Split(accountID: account.id, minor: minor)]
         } else {
             var remaining = minor
-            let candidates = pool("daily_use") + (allowSavingsFallback ? pool("savings") : [])
+            let candidates = pool("daily_use") + ((allowSavingsFallback ?? self.allowSavingsFallback ?? false) ? pool("savings") : [])
             for account in candidates where remaining > 0 && splits.count < 10 {
                 let amount = min(max(current[account.id] ?? 0, 0), remaining)
                 if amount > 0 { splits.append(Stage1Split(accountID: account.id, minor: amount)); remaining -= amount }
@@ -163,7 +189,8 @@ struct Stage1Ledger: Codable, Equatable {
 // Never replace bytes that fail to decode. The caller can surface the error and
 // retain both the old and new keys for recovery.
 struct Stage1Store {
-    static let key = "smart-pocket-native-parity-state-v3"
+    static let key = "smart-pocket-native-parity-state-v4"
+    static let stage2Key = "smart-pocket-native-parity-state-v3"
     static let stage1Key = "smart-pocket-native-parity-state-v2"
     static let legacyKey = "smart-pocket-native-parity-ledger-v1"
     let defaults: UserDefaults
@@ -177,6 +204,12 @@ struct Stage1Store {
         if defaults.object(forKey: Self.key) != nil {
             guard let data = defaults.data(forKey: Self.key) else { throw Stage1Error.corruptData }
             guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil else { throw Stage1Error.corruptData }
+            return state
+        }
+        if defaults.object(forKey: Self.stage2Key) != nil {
+            guard let data = defaults.data(forKey: Self.stage2Key),
+                  let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
+                  (try? state.balances()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage1Key) != nil {
@@ -220,6 +253,11 @@ struct Stage1Store {
 
     func save(_ state: Stage1Ledger) throws {
         _ = try state.balances()
+        if defaults.object(forKey: Self.key) != nil {
+            guard let existing = defaults.data(forKey: Self.key),
+                  let decoded = try? JSONDecoder().decode(Stage1Ledger.self, from: existing),
+                  (try? decoded.balances()) != nil else { throw Stage1Error.corruptData }
+        }
         let data = try JSONEncoder().encode(state)
         defaults.set(data, forKey: Self.key)
     }

@@ -1,6 +1,57 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testStage2BConfigurationOrderingAndV3Preservation() throws {
+        let suite = "Stage2B." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = UUID(), b = UUID(), savings = UUID()
+        var state = Stage1Ledger(accounts: [
+            .init(id: a, name: "Old A", liquid: true, openingMinor: 100),
+            .init(id: b, name: "Old B", liquid: true, openingMinor: 100),
+            .init(id: savings, name: "Savings", liquid: true, openingMinor: 500, bucket: "Savings")], entries: [])
+        let bytes = try JSONEncoder().encode(state)
+        defaults.set(bytes, forKey: Stage1Store.stage2Key)
+        let store = Stage1Store(defaults: defaults)
+        state = try store.load()
+        XCTAssertEqual(state.orderedAccounts(bucket: "daily_use").map(\.id), [a, b])
+        let before = state
+        XCTAssertThrowsError(try state.addLazy(id: UUID(), minor: 201, kind: .expense, date: Date()))
+        XCTAssertEqual(state, before)
+        try state.selectPrimary(b)
+        XCTAssertEqual(state.orderedAccounts(bucket: "Daily Use").map(\.id), [b, a])
+        state.allowSavingsFallback = true
+        try state.addLazy(id: UUID(), minor: 201, kind: .expense, date: Date())
+        XCTAssertEqual(state.entries.last?.splits?.map(\.accountID), [b, a, savings])
+        try store.save(state)
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.stage2Key), bytes)
+        XCTAssertEqual(try store.load(), state)
+        try state.selectPrimary(a)
+        XCTAssertEqual(state.accounts.filter { $0.isPrimary == true }.map(\.id), [a])
+        try store.save(state)
+        XCTAssertEqual(try store.load(), state)
+    }
+
+    func testStage2BNewAccountTimestampOrderAndCorruptWrite() throws {
+        let suite = "Stage2B." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var first = Stage1Account(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, name: "First", liquid: true, openingMinor: 1)
+        var second = Stage1Account(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, name: "Second", liquid: true, openingMinor: 1)
+        first.createdAt = Date(timeIntervalSince1970: 10)
+        second.createdAt = first.createdAt
+        let old = Stage1Account(id: UUID(), name: "Legacy", liquid: true, openingMinor: 1)
+        let state = Stage1Ledger(accounts: [second, old, first], entries: [])
+        XCTAssertEqual(state.orderedAccounts(bucket: "daily_use").map(\.id), [old.id, first.id, second.id])
+        let invalid = Data("invalid".utf8)
+        defaults.set(invalid, forKey: Stage1Store.key)
+        let store = Stage1Store(defaults: defaults)
+        XCTAssertThrowsError(try store.load())
+        XCTAssertThrowsError(try store.save(state))
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.key), invalid)
+        XCTAssertNil(defaults.data(forKey: Stage1Store.stage2Key))
+    }
+
     func testLazyAllocationAndAtomicFailure() throws {
         let a = UUID(), b = UUID(), s = UUID(), inv = UUID()
         var primary = Stage1Account(id: b, name: "Primary", liquid: true, openingMinor: 200, bucket: "Daily Use")

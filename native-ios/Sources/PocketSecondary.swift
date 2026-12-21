@@ -11,6 +11,7 @@ struct PocketSecondaryAccount: Identifiable {
     var balance: Double
     var liquid = true
     var enteredMinor: Int64? = nil
+    var isPrimary = false
 
     static let sample: [Self] = [
         .init(name: "Cash", provider: "Cash", type: "Cash", bucket: "Daily Use", balance: 0),
@@ -334,7 +335,7 @@ struct PocketAccountsScreen: View {
                     Text(account.type).foregroundStyle(SecondaryPalette.indigo)
                     if account.liquid { Text("Liquid").foregroundStyle(SecondaryPalette.green) }
                 }.font(.caption2.weight(.medium))
-                Text(account.bucket).font(.caption2).foregroundStyle(.secondary)
+                Text(account.bucket + (account.isPrimary ? " · Primary" : "")).font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 7) {
@@ -408,6 +409,7 @@ private struct SecondaryAccountEditor: View {
                         ForEach(SecondaryPalette.buckets, id: \.self) { Text($0) }
                     }
                     Toggle("Liquid asset", isOn: $account.liquid)
+                    Toggle("Primary account for this tag", isOn: $account.isPrimary)
                 }
                 Section(account.type == "Bank" ? "Malaysia Provider" : "Provider") {
                     ForEach(candidates, id: \.self) { provider in
@@ -725,6 +727,7 @@ struct PocketSettingsScreen: View {
     var onMode: ((Bool) -> Void)? = nil
     var onBudget: ((Double) -> Void)? = nil
     var onBack: (() -> Void)? = nil
+    var savingsFallback: Binding<Bool> = .constant(false)
 
     @State private var displayName = "Smart Pocket"
     @State private var dark = false
@@ -779,6 +782,11 @@ struct PocketSettingsScreen: View {
                 }
                 section("App Settings") {
                     row("Operating Mode", "slider.horizontal.3", detail: lazy ? "Lazy Mode" : "Detailed Mode", route: .mode)
+                    Divider()
+                    Toggle("Allow Savings fallback", isOn: savingsFallback)
+                        .accessibilityIdentifier("settings.savingsFallback")
+                    Text("Lazy expenses can use Savings when Daily Use is insufficient.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Divider()
                     Toggle(isOn: $dark) {
                         HStack {

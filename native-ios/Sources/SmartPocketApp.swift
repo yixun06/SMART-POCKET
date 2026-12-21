@@ -166,7 +166,7 @@ struct PocketTabs: View {
     private var adjustedAccounts: [PocketSecondaryAccount] {
         guard let ledger, let balances = try? ledger.balances() else { return [] }
         return ledger.accounts.map { a in
-            PocketSecondaryAccount(id: a.id, name: a.name, provider: a.provider, type: a.type, bucket: a.bucket, balance: Double(balances[a.id] ?? 0) / 100, liquid: a.liquid)
+            PocketSecondaryAccount(id: a.id, name: a.name, provider: a.provider, type: a.type, bucket: a.bucket, balance: Double(balances[a.id] ?? 0) / 100, liquid: a.liquid, isPrimary: a.isPrimary == true)
         }
     }
     private var balance: Int {
@@ -183,11 +183,25 @@ struct PocketTabs: View {
                     candidate.accounts[index].type = item.type
                     candidate.accounts[index].bucket = item.bucket
                     candidate.accounts[index].liquid = item.liquid
+                    candidate.accounts[index].isPrimary = item.isPrimary
                 } else {
                     guard let minor = item.enteredMinor else { storageError = "Invalid account balance."; return }
-                    candidate.accounts.append(Stage1Account(id: item.id, name: item.name, liquid: item.liquid, openingMinor: minor, provider: item.provider, type: item.type, bucket: item.bucket))
+                    var added = Stage1Account(id: item.id, name: item.name, liquid: item.liquid, openingMinor: minor, provider: item.provider, type: item.type, bucket: item.bucket)
+                    added.createdAt = Date()
+                    added.isPrimary = item.isPrimary
+                    candidate.accounts.append(added)
                 }
             }
+            if let changed = next.first(where: { item in
+                item.isPrimary && (ledger?.accounts.first(where: { $0.id == item.id }).map { $0.isPrimary != true || Stage1Ledger.tag($0.bucket) != Stage1Ledger.tag(item.bucket) } ?? true)
+            }) { try? candidate.selectPrimary(changed.id) }
+            persist(candidate)
+        })
+    }
+    private var fallbackBinding: Binding<Bool> {
+        Binding(get: { ledger?.allowSavingsFallback ?? false }, set: { value in
+            guard var candidate = ledger, storageError == nil else { return }
+            candidate.allowSavingsFallback = value
             persist(candidate)
         })
     }
@@ -234,7 +248,7 @@ struct PocketTabs: View {
                 NavigationStack { PocketStatsScreen(entries: statsEntries, budget: budgetMajor, onBack: { selection = .home }) }
             } label: { tabLabel("Stats", selection == .stats ? "chart.pie.fill" : "chart.pie") }
             Tab(value: Destination.settings) {
-                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, onMode: { lazyMode = $0 }, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }) }
+                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, onMode: { lazyMode = $0 }, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }, savingsFallback: fallbackBinding) }
             } label: { tabLabel("Settings", selection == .settings ? "gearshape.fill" : "gearshape") }
         }
         .onAppear {
@@ -263,7 +277,7 @@ struct PocketTabs: View {
         .sheet(item: $modal) { item in
             switch item {
             case .transaction(let existing):
-                PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], onSave: { next in saveEntry(next, lazy: lazyMode && !entries.contains(where: { $0.id == next.id })) })
+                PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], ledger: ledger, onSave: { next in saveEntry(next, lazy: lazyMode && !entries.contains(where: { $0.id == next.id })) })
             case .shortcuts:
                 NavigationStack {
                     List(Shortcut.examples) { shortcut in
@@ -522,12 +536,14 @@ private struct PocketTransactionSheet: View {
     let entry: PocketEntry?
     let editing: Bool
     let accounts: [Stage1Account]
+    let ledger: Stage1Ledger?
     @State private var saveError: String?
     let onSave: (PocketEntry) -> String?
 
-    init(entry: PocketEntry?, editing: Bool, lazyMode: Bool, accounts: [Stage1Account], onSave: @escaping (PocketEntry) -> String?) {
+    init(entry: PocketEntry?, editing: Bool, lazyMode: Bool, accounts: [Stage1Account], ledger: Stage1Ledger? = nil, onSave: @escaping (PocketEntry) -> String?) {
         self.entry = entry
         self.accounts = accounts
+        self.ledger = ledger
         self.lazyMode = lazyMode
         self.editing = editing
         self.onSave = onSave
@@ -544,6 +560,15 @@ private struct PocketTransactionSheet: View {
         guard let value = Stage1Ledger.parseMinor(amount.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")), value > 0 else { return nil }
         return Int(exactly: value)
     }
+    private var usesSavingsFallback: Bool {
+        guard kind == .expense, let cents, var preview = ledger else { return false }
+        do { try preview.addLazy(id: UUID(), minor: Int64(cents), kind: .expense, date: date) }
+        catch { return false }
+        guard let splits = preview.entries.last?.splits else { return false }
+        return splits.contains { split in
+            preview.accounts.contains { $0.id == split.accountID && Stage1Ledger.tag($0.bucket) == "savings" }
+        }
+    }
     private var kinds: [PocketCategory] {
         kind == .income ? [.salary, .education, .other] : [.bills, .education, .food, .gadget]
     }
@@ -551,7 +576,13 @@ private struct PocketTransactionSheet: View {
         NavigationStack {
             ScrollView {
                 if lazyMode && !editing {
-                    quickEntry
+                    VStack(alignment: .leading) {
+                        quickEntry
+                        if usesSavingsFallback {
+                            Label("Savings fallback will be used.", systemImage: "exclamationmark.triangle")
+                                .font(.footnote).padding(.horizontal, 18)
+                        }
+                    }
                 } else {
                 VStack(alignment: .leading, spacing: 26) {
                     Picker("Transaction type", selection: $kind) {
