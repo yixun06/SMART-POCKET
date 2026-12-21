@@ -23,3 +23,16 @@ jobs:
           brew install xcodegen
           xcodegen generate
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      - name: Collect Xcode build service crash reports
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/xcode-crash-reports"
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \( -iname '*XCBBuildService*' -o -iname '*XcodeBuildService*' -o -iname '*swift-build*' \) -exec cp {} "$RUNNER_TEMP/xcode-crash-reports/" \; 2>/dev/null || true
+      - name: Upload Xcode build service crash reports
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: xcode-compile-crash-reports
+          path: ${{ runner.temp }}/xcode-crash-reports
+          if-no-files-found: warn
+          retention-days: 7

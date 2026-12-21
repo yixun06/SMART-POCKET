@@ -192,11 +192,21 @@ struct PocketTabs: View {
                     candidate.accounts.append(added)
                 }
             }
-            if let changed = next.first(where: { item in
-                item.isPrimary && (ledger?.accounts.first(where: { $0.id == item.id }).map { $0.isPrimary != true || Stage1Ledger.tag($0.bucket) != Stage1Ledger.tag(item.bucket) } ?? true)
-            }) { try? candidate.selectPrimary(changed.id) }
+            if let changedID = changedPrimaryID(in: next, previous: ledger) {
+                try? candidate.selectPrimary(changedID)
+            }
             persist(candidate)
         })
+    }
+    private func changedPrimaryID(in items: [PocketSecondaryAccount], previous: Stage1Ledger?) -> UUID? {
+        for item in items where item.isPrimary {
+            guard let previous else { return item.id }
+            guard let old = previous.accounts.first(where: { $0.id == item.id }) else { return item.id }
+            if old.isPrimary != true || Stage1Ledger.tag(old.bucket) != Stage1Ledger.tag(item.bucket) {
+                return item.id
+            }
+        }
+        return nil
     }
     private var fallbackBinding: Binding<Bool> {
         Binding(get: { ledger?.allowSavingsFallback ?? false }, set: { value in
@@ -565,9 +575,12 @@ private struct PocketTransactionSheet: View {
         do { try preview.addLazy(id: UUID(), minor: Int64(cents), kind: .expense, date: date) }
         catch { return false }
         guard let splits = preview.entries.last?.splits else { return false }
-        return splits.contains { split in
-            preview.accounts.contains { $0.id == split.accountID && Stage1Ledger.tag($0.bucket) == "savings" }
+        for split in splits {
+            for account in preview.accounts where account.id == split.accountID {
+                if Stage1Ledger.tag(account.bucket) == "savings" { return true }
+            }
         }
+        return false
     }
     private var kinds: [PocketCategory] {
         kind == .income ? [.salary, .education, .other] : [.bills, .education, .food, .gadget]

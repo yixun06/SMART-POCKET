@@ -63,18 +63,27 @@ struct Stage1Ledger: Codable, Equatable {
     static func tag(_ value: String) -> String { value.lowercased().replacingOccurrences(of: " ", with: "_") }
 
     func orderedAccounts(bucket: String) -> [Stage1Account] {
-        let matching = accounts.enumerated().filter { Self.tag($0.element.bucket) == Self.tag(bucket) && $0.element.type.lowercased() != "investment" }
-        return matching.sorted { a, b in
-            if (a.element.isPrimary == true) != (b.element.isPrimary == true) { return a.element.isPrimary == true }
-            switch (a.element.createdAt, b.element.createdAt) {
-            case (nil, nil): return a.offset < b.offset
-            case (nil, _): return true
-            case (_, nil): return false
-            case let (x?, y?):
-                let xm = Int64(x.timeIntervalSince1970 * 1000), ym = Int64(y.timeIntervalSince1970 * 1000)
-                return xm == ym ? a.element.id.uuidString < b.element.id.uuidString : xm < ym
-            }
-        }.map(\.element)
+        let target = Self.tag(bucket)
+        let matching: [(offset: Int, element: Stage1Account)] = accounts.enumerated().filter { item in
+            Self.tag(item.element.bucket) == target && item.element.type.lowercased() != "investment"
+        }
+        let sorted = matching.sorted(by: Self.accountComesFirst)
+        return sorted.map { $0.element }
+    }
+
+    private static func accountComesFirst(_ a: (offset: Int, element: Stage1Account), _ b: (offset: Int, element: Stage1Account)) -> Bool {
+        let aPrimary = a.element.isPrimary == true
+        let bPrimary = b.element.isPrimary == true
+        if aPrimary != bPrimary { return aPrimary }
+        switch (a.element.createdAt, b.element.createdAt) {
+        case (nil, nil): return a.offset < b.offset
+        case (nil, _): return true
+        case (_, nil): return false
+        case let (x?, y?):
+            let xm = Int64(x.timeIntervalSince1970 * 1000)
+            let ym = Int64(y.timeIntervalSince1970 * 1000)
+            return xm == ym ? a.element.id.uuidString < b.element.id.uuidString : xm < ym
+        }
     }
 
     mutating func selectPrimary(_ id: UUID) throws {
