@@ -10,6 +10,7 @@ struct PocketSecondaryAccount: Identifiable {
     var bucket: String
     var balance: Double
     var liquid = true
+    var currentMinor: Int64? = nil
     var enteredMinor: Int64? = nil
     var isPrimary = false
 
@@ -127,15 +128,19 @@ struct PocketAccountsScreen: View {
     private var external: Binding<[PocketSecondaryAccount]>?
     var currency: String
     var lazyMode: Bool
+    var onAdjust: ((UUID, Int64, String, Date) -> String?)?
+    var onInvestment: ((UUID, Int64, String, Date) -> String?)?
     @State private var local = PocketSecondaryAccount.sample
     @State private var sheet: Route?
     @State private var goals: [Double] = [10, 20, 70]
     @State private var goalEnabled = true
 
-    init(accounts: Binding<[PocketSecondaryAccount]>? = nil, currency: String = "RM", lazyMode: Bool = false) {
+    init(accounts: Binding<[PocketSecondaryAccount]>? = nil, currency: String = "RM", lazyMode: Bool = false, onAdjust: ((UUID, Int64, String, Date) -> String?)? = nil, onInvestment: ((UUID, Int64, String, Date) -> String?)? = nil) {
         external = accounts
         self.currency = currency
         self.lazyMode = lazyMode
+        self.onAdjust = onAdjust
+        self.onInvestment = onInvestment
     }
 
     private var accounts: Binding<[PocketSecondaryAccount]> { external ?? $local }
@@ -225,7 +230,7 @@ struct PocketAccountsScreen: View {
         .sheet(item: $sheet) { route in
             switch route {
             case .edit(let account):
-                SecondaryAccountEditor(account: account, exists: rows.contains { $0.id == account.id }, currency: currency) { result in
+                SecondaryAccountEditor(account: account, exists: rows.contains { $0.id == account.id }, currency: currency, onAdjust: onAdjust, onInvestment: onInvestment) { result in
                     if let index = accounts.wrappedValue.firstIndex(where: { $0.id == result.id }) {
                         accounts.wrappedValue[index] = result
                     } else {
@@ -240,7 +245,9 @@ struct PocketAccountsScreen: View {
                         VStack(spacing: 10) {
                             let matches = rows.filter { $0.bucket == bucket }
                             if matches.isEmpty { Text("No account in this bucket yet.").foregroundStyle(.secondary) }
-                            ForEach(matches) { accountRow($0) }
+                            ForEach(matches) { account in
+                                Button { sheet = .edit(account) } label: { accountRow(account, actionable: true) }
+                            }
                         }.padding()
                     }
                 }
@@ -378,7 +385,11 @@ private struct SecondaryAccountEditor: View {
     @State var account: PocketSecondaryAccount
     var exists: Bool
     var currency: String
+    var onAdjust: ((UUID, Int64, String, Date) -> String?)?
+    var onInvestment: ((UUID, Int64, String, Date) -> String?)?
     var onSave: (PocketSecondaryAccount) -> Void
+    @State private var showingAdjustment = false
+    @State private var showingInvestment = false
     @State private var amount = ""
     private let providers = ["Maybank", "CIMB Bank", "Public Bank", "RHB Bank", "Hong Leong Bank", "AmBank", "Bank Islam", "OCBC Bank"]
     private var candidates: [String] {
@@ -404,7 +415,8 @@ private struct SecondaryAccountEditor: View {
                         Text(currency).foregroundStyle(.secondary)
                         TextField("Balance", text: $amount).keyboardType(.decimalPad).monospacedDigit().disabled(exists)
                     }.font(.title3.weight(.semibold))
-                    if exists { Text("Balance changes are deferred until adjustment entries are supported.").font(.caption).foregroundStyle(.secondary) }
+                    if exists, account.type.lowercased() == "investment", onInvestment != nil { Button("Update Value") { showingInvestment = true } }
+                    if exists, onAdjust != nil { Button("Adjust Balance") { showingAdjustment = true } }
                     Picker("Allocation Tag", selection: $account.bucket) {
                         ForEach(SecondaryPalette.buckets, id: \.self) { Text($0) }
                     }
@@ -436,6 +448,26 @@ private struct SecondaryAccountEditor: View {
                     .tint(SecondaryPalette.indigo)
                     .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!exists && Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount) == nil))
             }
+            .sheet(isPresented: $showingAdjustment) {
+                SecondaryAdjustmentForm(account: account, onAdjust: { id, target, note, date in
+                    guard let onAdjust else { return "Ledger is unavailable." }
+                    if let error = onAdjust(id, target, note, date) { return error }
+                    account.currentMinor = target
+                    account.balance = Double(target) / 100
+                    amount = account.balance.formatted(.number.grouping(.never).precision(.fractionLength(2)))
+                    return nil
+                })
+            }
+            .sheet(isPresented: $showingInvestment) {
+                SecondaryInvestmentForm(account: account) { id, target, note, date in
+                    guard let onInvestment else { return "Ledger is unavailable." }
+                    if let error = onInvestment(id, target, note, date) { return error }
+                    account.currentMinor = target
+                    account.balance = Double(target) / 100
+                    amount = account.balance.formatted(.number.grouping(.never).precision(.fractionLength(2)))
+                    return nil
+                }
+            }
             .onAppear {
                 if exists { amount = account.balance.formatted(.number.grouping(.never).precision(.fractionLength(2))) }
             }
@@ -443,6 +475,71 @@ private struct SecondaryAccountEditor: View {
     }
 
     private var parsedAmount: Double? { try? Double(amount, format: .number) }
+}
+
+private struct SecondaryInvestmentForm: View {
+    @Environment(\.dismiss) private var dismiss
+    let account: PocketSecondaryAccount
+    let onSave: (UUID, Int64, String, Date) -> String?
+    @State private var target = ""
+    @State private var note = ""
+    @State private var date = Date()
+    @State private var error: String?
+    @State private var confirming = false
+    var body: some View {
+        SecondarySheet(title: "Update Investment Value") {
+            Form {
+                Text("Current value: " + ringgit(Int(account.currentMinor ?? 0)))
+                TextField("New value", text: $target).keyboardType(.decimalPad)
+                TextField("Note (optional)", text: $note)
+                DatePicker("Date", selection: $date)
+                Text("Performance is the change from the current account value.").font(.caption)
+                if let error { Text(error).foregroundStyle(.red) }
+                Button("Review Update") {
+                    guard Stage1Ledger.parseMinor(target) != nil else { error = "Enter a valid nonnegative value."; return }
+                    confirming = true
+                }.accessibilityIdentifier("investment.review")
+            }
+            .confirmationDialog("Update the actual investment value?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Confirm Update") {
+                    guard let value = Stage1Ledger.parseMinor(target) else { return }
+                    if let message = onSave(account.id, value, note, date) { error = message } else { dismiss() }
+                }
+            } message: { Text("The change in value will be recorded as investment performance.") }
+        }
+    }
+}
+
+private struct SecondaryAdjustmentForm: View {
+    @Environment(\.dismiss) private var dismiss
+    let account: PocketSecondaryAccount
+    let onAdjust: ((UUID, Int64, String, Date) -> String?)?
+    @State private var target = ""
+    @State private var note = ""
+    @State private var date = Date()
+    @State private var error: String?
+    var body: some View {
+        SecondarySheet(title: "Adjust Balance") {
+            Form {
+                Text("Current balance: " + secondaryMoney(account.balance, "RM"))
+                TextField("Target balance", text: $target).keyboardType(.decimalPad)
+                TextField("Note (optional)", text: $note)
+                DatePicker("Date", selection: $date)
+                if account.type.lowercased() == "investment" {
+                    Text("This manual correction does not affect investment performance.").font(.caption)
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+                Button("Save Adjustment") {
+                    guard let value = Stage1Ledger.parseMinor(target), value >= 0 else {
+                        error = "Enter a valid nonnegative balance."
+                        return
+                    }
+                    if let message = onAdjust?(account.id, value, note, date) { error = message }
+                    else { dismiss() }
+                }.accessibilityIdentifier("adjustment.save")
+            }
+        }
+    }
 }
 
 private struct SecondaryGoalsEditor: View {
@@ -525,6 +622,7 @@ private struct SecondaryGoalsEditor: View {
 
 struct PocketStatsScreen: View {
     var entries: [PocketSecondaryEntry] = PocketSecondaryEntry.sample
+    var investmentEntries: [Stage1Entry] = []
     var currency = "RM"
     var budget: Double = 500
     var onBack: (() -> Void)? = nil
@@ -703,8 +801,21 @@ struct PocketStatsScreen: View {
                 Text("Daily").tag(false)
                 Text("Monthly").tag(true)
             }.pickerStyle(.segmented)
-            Text("No investment P/L data").font(.subheadline).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 105)
+            let relevant = investmentEntries.filter { Calendar.current.isDate($0.date, equalTo: month, toGranularity: monthly ? .year : .month) }
+            if relevant.isEmpty {
+                Text("No investment P/L data").font(.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 105)
+            } else {
+                let grouped = Dictionary(grouping: relevant) { Calendar.current.component(monthly ? .month : .day, from: $0.date) }
+                ForEach(grouped.keys.sorted(), id: \.self) { period in
+                    let total = grouped[period, default: []].reduce(Decimal.zero) { $0 + Decimal($1.minor) } / 100
+                    HStack {
+                        Text(monthly ? "Month \(period)" : "Day \(period)")
+                        Spacer()
+                        Text(currency + " " + total.formatted(.number.precision(.fractionLength(2)))).monospacedDigit()
+                    }.font(.subheadline)
+                }
+            }
         }.pocketSecondaryCard(tint: true)
     }
 

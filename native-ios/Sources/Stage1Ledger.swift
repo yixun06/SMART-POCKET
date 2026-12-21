@@ -32,7 +32,7 @@ struct Stage1Account: Codable, Equatable, Identifiable {
     }
 }
 
-enum Stage1Kind: String, Codable { case expense = "Expense", income = "Income", transfer = "Transfer" }
+enum Stage1Kind: String, Codable { case expense = "Expense", income = "Income", transfer = "Transfer", adjustment = "Adjustment", investment = "Investment P/L" }
 
 struct Stage1Split: Codable, Equatable {
     var accountID: UUID
@@ -123,7 +123,7 @@ struct Stage1Ledger: Codable, Equatable {
             result[account.id] = account.openingMinor
         }
         for entry in entries {
-            guard entry.minor > 0, result[entry.accountID] != nil else { throw Stage1Error.corruptData }
+            guard ((entry.kind == .adjustment || entry.kind == .investment) ? entry.minor != 0 : entry.minor > 0), result[entry.accountID] != nil else { throw Stage1Error.corruptData }
             func add(_ id: UUID, _ delta: Int64) throws {
                 guard let current = result[id] else { throw Stage1Error.missingAccount }
                 let (value, overflow) = current.addingReportingOverflow(delta)
@@ -131,6 +131,9 @@ struct Stage1Ledger: Codable, Equatable {
                 result[id] = value
             }
             switch entry.kind {
+            case .adjustment, .investment:
+                guard entry.splits == nil, entry.targetID == nil else { throw Stage1Error.corruptData }
+                try add(entry.accountID, entry.minor)
             case .expense, .income:
                 if let splits = entry.splits {
                     guard !splits.isEmpty, Set(splits.map(\.accountID)).count == splits.count else { throw Stage1Error.corruptData }
@@ -156,9 +159,38 @@ struct Stage1Ledger: Codable, Equatable {
         return result
     }
 
+    // A correction targets the current balance and records the signed difference.
+    mutating func adjustBalance(id: UUID, accountID: UUID, targetMinor: Int64, note: String, date: Date) throws {
+        guard targetMinor >= 0 else { throw Stage1Error.invalidAmount }
+        guard !entries.contains(where: { $0.id == id }) else { throw Stage1Error.corruptData }
+        guard let current = try balances()[accountID] else { throw Stage1Error.missingAccount }
+        let (difference, overflow) = targetMinor.subtractingReportingOverflow(current)
+        guard !overflow else { throw Stage1Error.overflow }
+        guard difference != 0 else { return }
+        var candidate = self
+        candidate.entries.append(Stage1Entry(id: id, title: note.isEmpty ? "manual correction" : note, minor: difference, kind: .adjustment, accountID: accountID, targetID: nil, category: "adjustment", date: date))
+        _ = try candidate.balances()
+        self = candidate
+    }
+
+    mutating func updateInvestment(id: UUID, accountID: UUID, targetMinor: Int64, note: String, date: Date) throws {
+        guard targetMinor >= 0 else { throw Stage1Error.invalidAmount }
+        guard !entries.contains(where: { $0.id == id }) else { throw Stage1Error.corruptData }
+        guard let account = accounts.first(where: { $0.id == accountID }) else { throw Stage1Error.missingAccount }
+        guard account.type.lowercased() == "investment" else { throw Stage1Error.ineligibleAccount }
+        guard let current = try balances()[accountID] else { throw Stage1Error.missingAccount }
+        let (difference, overflow) = targetMinor.subtractingReportingOverflow(current)
+        guard !overflow else { throw Stage1Error.overflow }
+        guard difference != 0 else { return }
+        var candidate = self
+        candidate.entries.append(Stage1Entry(id: id, title: note.isEmpty ? "Investment value update" : note, minor: difference, kind: .investment, accountID: accountID, targetID: nil, category: nil, date: date))
+        _ = try candidate.balances()
+        self = candidate
+    }
+
     // Stage 1 has no creation timestamps. Array order preserves its existing account order.
     mutating func addLazy(id: UUID, minor: Int64, kind: Stage1Kind, date: Date, allowSavingsFallback: Bool? = nil) throws {
-        guard minor > 0, kind != .transfer else { throw Stage1Error.invalidAmount }
+        guard minor > 0, kind == .income || kind == .expense else { throw Stage1Error.invalidAmount }
         guard !entries.contains(where: { $0.id == id }) else { throw Stage1Error.corruptData }
         let current = try balances()
         func pool(_ bucket: String) -> [Stage1Account] {
@@ -184,6 +216,7 @@ struct Stage1Ledger: Codable, Equatable {
     }
 
     mutating func upsert(_ entry: Stage1Entry) throws {
+        guard entry.kind != .adjustment && entry.kind != .investment else { throw Stage1Error.invalidAmount }
         guard entry.minor > 0 else { throw Stage1Error.invalidAmount }
         guard let source = accounts.first(where: { $0.id == entry.accountID }) else { throw Stage1Error.missingAccount }
         if entry.kind == .expense && source.type.lowercased() == "investment" { throw Stage1Error.ineligibleAccount }

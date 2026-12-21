@@ -41,7 +41,7 @@ enum PocketAccount: String, Codable, CaseIterable, Identifiable {
 }
 
 enum EntryKind: String, Codable, CaseIterable, Identifiable {
-    case expense = "Expense", income = "Income", transfer = "Transfer"
+    case expense = "Expense", income = "Income", transfer = "Transfer", adjustment = "Adjustment", investment = "Investment P/L"
     var id: Self { self }
 }
 
@@ -93,7 +93,7 @@ struct PocketEntry: Codable, Identifiable, Equatable {
 
 }
 func ringgit(_ minorUnits: Int) -> String {
-    let value = (Decimal(abs(minorUnits)) / 100).formatted(.number.precision(.fractionLength(2)).locale(Locale(identifier: "en_MY")))
+    let value = (Decimal(minorUnits.magnitude) / 100).formatted(.number.precision(.fractionLength(2)).locale(Locale(identifier: "en_MY")))
     return (minorUnits < 0 ? "− " : "") + "RM " + value
 }
 
@@ -167,7 +167,7 @@ struct PocketTabs: View {
     private var adjustedAccounts: [PocketSecondaryAccount] {
         guard let ledger, let balances = try? ledger.balances() else { return [] }
         return ledger.accounts.map { a in
-            PocketSecondaryAccount(id: a.id, name: a.name, provider: a.provider, type: a.type, bucket: a.bucket, balance: Double(balances[a.id] ?? 0) / 100, liquid: a.liquid, isPrimary: a.isPrimary == true)
+            PocketSecondaryAccount(id: a.id, name: a.name, provider: a.provider, type: a.type, bucket: a.bucket, balance: Double(balances[a.id] ?? 0) / 100, liquid: a.liquid, currentMinor: balances[a.id], isPrimary: a.isPrimary == true)
         }
     }
     private var balance: Int {
@@ -238,7 +238,7 @@ struct PocketTabs: View {
         }
     }
     private var statsEntries: [PocketSecondaryEntry] {
-        entries.filter { $0.kind != .transfer }.map { entry in
+        entries.filter { $0.kind == .income || $0.kind == .expense }.map { entry in
             .init(id: entry.id, date: entry.date, category: entry.category?.rawValue ?? "Other", amount: Double(entry.minorUnits) / 100, isIncome: entry.kind == .income)
         }
     }
@@ -263,11 +263,11 @@ struct PocketTabs: View {
                 }
             } label: { tabLabel("Home", selection == .home ? "house.fill" : "house") }
             Tab(value: Destination.accounts) {
-                NavigationStack { PocketAccountsScreen(accounts: accountsBinding, lazyMode: lazyMode) }
+                NavigationStack { PocketAccountsScreen(accounts: accountsBinding, lazyMode: lazyMode, onAdjust: adjustBalance, onInvestment: updateInvestment) }
             } label: { tabLabel("Accounts", selection == .accounts ? "wallet.bifold.fill" : "wallet.bifold") }
             Tab("Add", systemImage: "plus", value: Destination.add) { Color.clear }
             Tab(value: Destination.stats) {
-                NavigationStack { PocketStatsScreen(entries: statsEntries, budget: budgetMajor, onBack: { selection = .home }) }
+                NavigationStack { PocketStatsScreen(entries: statsEntries, investmentEntries: (ledger?.entries ?? []).filter { $0.kind == .investment }, budget: budgetMajor, onBack: { selection = .home }) }
             } label: { tabLabel("Stats", selection == .stats ? "chart.pie.fill" : "chart.pie") }
             Tab(value: Destination.settings) {
                 NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, mode: Binding(get: { lazyMode }, set: { _ in }), onMode: switchMode, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }, savingsFallback: fallbackBinding) }
@@ -326,6 +326,24 @@ struct PocketTabs: View {
         } icon: {
             Image(systemName: symbol).environment(\.symbolVariants, .none)
         }
+    }
+
+    private func adjustBalance(_ accountID: UUID, _ target: Int64, _ note: String, _ date: Date) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do {
+            try candidate.adjustBalance(id: UUID(), accountID: accountID, targetMinor: target, note: note, date: date)
+            persist(candidate)
+            return storageError
+        } catch { return "Unable to adjust this balance. Check the account and amount." }
+    }
+
+    private func updateInvestment(_ accountID: UUID, _ target: Int64, _ note: String, _ date: Date) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do {
+            try candidate.updateInvestment(id: UUID(), accountID: accountID, targetMinor: target, note: note, date: date)
+            persist(candidate)
+            return storageError
+        } catch { return "Unable to update this investment. Check the account and amount." }
     }
 
     private func saveEntry(_ next: PocketEntry, lazy: Bool) -> String? {
@@ -390,7 +408,7 @@ struct PocketTabs: View {
                             ContentUnavailableView("No transactions yet", systemImage: "tray", description: Text("Add a transaction to see it here."))
                         }
                         ForEach(recent) { entry in
-                            Button { modal = .transaction(entry) } label: { PocketLedgerRow(entry: entry) }.buttonStyle(PocketRowButtonStyle())
+                            Button { if entry.kind != .adjustment && entry.kind != .investment { modal = .transaction(entry) } } label: { PocketLedgerRow(entry: entry) }.buttonStyle(PocketRowButtonStyle())
                             if entry.id != recent.last?.id { Divider().padding(.leading, 72) }
                         }
                     }.background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
@@ -421,6 +439,8 @@ struct PocketTabs: View {
                 .background(tint.opacity(0.86), in: Capsule())
             Text(ringgit(value)).font(.subheadline.weight(.bold)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("dashboard.metric." + label)
     }
 }
 
@@ -434,12 +454,12 @@ private struct PocketLedgerRow: View {
                 .foregroundStyle(category.foreground).frame(width: 43, height: 43)
                 .background(category.tint, in: Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.title).font(.subheadline.weight(.semibold))
-                Text(entry.date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+                Text(entry.kind == .adjustment ? "Adjustment" : entry.kind == .investment ? "Investment P/L" : entry.title).font(.subheadline.weight(.semibold))
+                Text(((entry.kind == .adjustment || entry.kind == .investment) ? entry.title + " · " : "") + entry.date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
                     .font(.caption).foregroundStyle(PocketPalette.muted)
             }
             Spacer(minLength: 5)
-            Text((entry.kind == .expense ? "− " : entry.kind == .income ? "+ " : "") + ringgit(entry.minorUnits))
+            Text((entry.kind == .expense ? "− " : entry.kind == .income || ((entry.kind == .adjustment || entry.kind == .investment) && entry.minorUnits > 0) ? "+ " : "") + ringgit(entry.minorUnits))
                 .font(.subheadline.weight(.semibold)).monospacedDigit()
                 .foregroundStyle(entry.kind == .expense ? PocketPalette.negative : entry.kind == .income ? PocketPalette.positive : PocketPalette.blue)
         }
@@ -506,7 +526,7 @@ private struct PocketLedger: View {
                     } else {
                         VStack(spacing: 0) {
                             ForEach(visible) { entry in
-                                Button { onEdit(entry) } label: { PocketLedgerRow(entry: entry) }
+                                Button { if entry.kind != .adjustment && entry.kind != .investment { onEdit(entry) } } label: { PocketLedgerRow(entry: entry) }
                                     .buttonStyle(PocketRowButtonStyle())
                                 if entry.id != visible.last?.id { Divider().padding(.leading, 72) }
                             }
@@ -601,7 +621,7 @@ private struct PocketTransactionSheet: View {
                 } else {
                 VStack(alignment: .leading, spacing: 26) {
                     Picker("Transaction type", selection: $kind) {
-                        ForEach(EntryKind.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(EntryKind.allCases.filter { $0 != .adjustment && $0 != .investment }) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented)
                     VStack(alignment: .leading, spacing: 10) {
                         caption("AMOUNT")

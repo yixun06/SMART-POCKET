@@ -1,6 +1,81 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testInvestmentUpdatesAreSignedAtomicAndPersisted() throws {
+        let suite = "Stage2B3Investment." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let investment = UUID(), cash = UUID(), historic = UUID(), gain = UUID()
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        var ledger = Stage1Ledger(accounts: [
+            .init(id: investment, name: "Fund", liquid: false, openingMinor: 1000, type: "Investment"),
+            .init(id: cash, name: "Cash", liquid: true, openingMinor: 500)
+        ], entries: [.init(id: historic, title: "Old income", minor: 100, kind: .income, accountID: cash, targetID: nil, category: nil, date: date)])
+        try ledger.updateInvestment(id: gain, accountID: investment, targetMinor: 1251, note: "", date: date)
+        XCTAssertEqual(ledger.entries.last?.minor, 251)
+        XCTAssertEqual(ledger.entries.last?.kind, .investment)
+        XCTAssertEqual(try ledger.balances()[cash], 600)
+        try ledger.adjustBalance(id: UUID(), accountID: investment, targetMinor: 1300, note: "correction", date: date)
+        try ledger.updateInvestment(id: UUID(), accountID: investment, targetMinor: 999, note: "loss", date: date)
+        XCTAssertEqual(ledger.entries.last?.minor, -301)
+        XCTAssertEqual(try ledger.balances()[investment], 999)
+        let performance = ledger.entries.filter { $0.kind == .investment }.reduce(Int64(0)) { $0 + $1.minor }
+        XCTAssertEqual(performance, -50)
+        let before = ledger
+        try ledger.updateInvestment(id: UUID(), accountID: investment, targetMinor: 999, note: "", date: date)
+        XCTAssertEqual(ledger, before)
+        XCTAssertThrowsError(try ledger.updateInvestment(id: gain, accountID: investment, targetMinor: 1, note: "", date: date))
+        XCTAssertThrowsError(try ledger.updateInvestment(id: UUID(), accountID: investment, targetMinor: -1, note: "", date: date))
+        XCTAssertThrowsError(try ledger.updateInvestment(id: UUID(), accountID: cash, targetMinor: 1, note: "", date: date))
+        XCTAssertThrowsError(try ledger.updateInvestment(id: UUID(), accountID: UUID(), targetMinor: 1, note: "", date: date))
+        XCTAssertEqual(ledger, before)
+        XCTAssertEqual(ledger.accounts[0].openingMinor, 1000)
+        XCTAssertEqual(ledger.entries.first?.id, historic)
+        let store = Stage1Store(defaults: defaults)
+        try store.save(ledger)
+        XCTAssertEqual(try store.load(), ledger)
+        XCTAssertEqual(try store.load().balances()[investment], 999)
+    }
+
+    func testInvestmentUpdateOverflowDoesNotMutate() throws {
+        let account = UUID(), date = Date()
+        var ledger = Stage1Ledger(accounts: [.init(id: account, name: "Fund", liquid: false, openingMinor: 0, type: "Investment")], entries: [
+            .init(id: UUID(), title: "old correction", minor: Int64.min, kind: .adjustment, accountID: account, targetID: nil, category: nil, date: date)
+        ])
+        let before = ledger
+        XCTAssertThrowsError(try ledger.updateInvestment(id: UUID(), accountID: account, targetMinor: 1, note: "", date: date))
+        XCTAssertEqual(ledger, before)
+    }
+
+    func testSignedCorrectionsPreserveHistoryAndPersist() throws {
+        let suite = "Stage2B3." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = UUID(), old = UUID(), correction = UUID()
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        var ledger = Stage1Ledger(accounts: [.init(id: account, name: "Cash", liquid: true, openingMinor: 1000)], entries: [
+            .init(id: old, title: "Expense", minor: 100, kind: .expense, accountID: account, targetID: nil, category: "Food", date: date)
+        ])
+        try ledger.adjustBalance(id: correction, accountID: account, targetMinor: 901, note: "counted", date: date)
+        XCTAssertEqual(try ledger.balances()[account], 901)
+        XCTAssertEqual(ledger.entries.last?.minor, 1)
+        XCTAssertEqual(ledger.entries.last?.date, date)
+        try ledger.adjustBalance(id: UUID(), accountID: account, targetMinor: 500, note: "", date: date)
+        XCTAssertEqual(ledger.entries.last?.minor, -401)
+        let before = ledger
+        try ledger.adjustBalance(id: UUID(), accountID: account, targetMinor: 500, note: "", date: date)
+        XCTAssertEqual(ledger, before)
+        XCTAssertThrowsError(try ledger.adjustBalance(id: correction, accountID: account, targetMinor: 1, note: "", date: date))
+        XCTAssertThrowsError(try ledger.adjustBalance(id: UUID(), accountID: account, targetMinor: -1, note: "", date: date))
+        XCTAssertThrowsError(try ledger.adjustBalance(id: UUID(), accountID: UUID(), targetMinor: 1, note: "", date: date))
+        XCTAssertEqual(ledger, before)
+        let store = Stage1Store(defaults: defaults)
+        try store.save(ledger)
+        XCTAssertEqual(try store.load(), ledger)
+        XCTAssertEqual(ledger.accounts[0].openingMinor, 1000)
+        XCTAssertEqual(ledger.entries[0].id, old)
+    }
+
     func testStandalonePoolsIncludingInvestmentSurviveModeRoundTrip() throws {
         let suite = "Stage2B2Pools." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

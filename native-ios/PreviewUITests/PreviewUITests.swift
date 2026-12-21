@@ -452,6 +452,106 @@ final class PreviewUITests: XCTestCase {
     }
 
     @MainActor
+    func testManualAdjustmentPersistsAndExcludesOrdinaryTotals() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2B3." + UUID().uuidString]
+        app.launch()
+        let income = app.otherElements["dashboard.metric.Income"]
+        let expense = app.otherElements["dashboard.metric.Expense"]
+        XCTAssertTrue(income.waitForExistence(timeout: 15))
+        let incomeBefore = income.label, expenseBefore = expense.label
+        app.tabBars.buttons["Accounts"].tap()
+        let add = app.buttons["Add Account"]
+        for _ in 0..<4 where !add.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        add.tap()
+        let name = app.textFields["Account Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap(); name.typeText("Correction Test")
+        let balance = app.textFields["Balance"]
+        balance.tap(); balance.typeText("20.00"); app.toolbars.buttons["Done"].tap()
+        for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
+        app.buttons["Save Account"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "accounts.row.", "Correction Test")).firstMatch
+        for _ in 0..<4 where !row.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        let rowID = row.identifier
+        row.tap()
+        XCTAssertTrue(app.buttons["Adjust Balance"].waitForExistence(timeout: 5))
+        app.buttons["Adjust Balance"].tap()
+        let target = app.textFields["Target balance"]
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        target.tap(); target.typeText("12.34")
+        app.toolbars.buttons["Done"].tap()
+        app.buttons["adjustment.save"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Account"].waitForExistence(timeout: 5))
+        app.navigationBars["Edit Account"].buttons["Close"].tap()
+        let updated = app.buttons[rowID]
+        XCTAssertTrue(updated.waitForExistence(timeout: 5))
+        XCTAssertTrue(updated.label.contains("RM 12.34"))
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertEqual(income.label, incomeBefore)
+        XCTAssertEqual(expense.label, expenseBefore)
+        app.terminate(); app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Accounts"].tap()
+        for _ in 0..<4 where !app.buttons[rowID].isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(app.buttons[rowID].label.contains("RM 12.34"))
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertEqual(income.label, incomeBefore)
+        XCTAssertEqual(expense.label, expenseBefore)
+        let viewAll = app.buttons["View All"]
+        for _ in 0..<4 where !viewAll.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        viewAll.tap()
+        app.buttons["All Type"].tap()
+        app.buttons["Adjustment"].tap()
+        let correction = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Adjustment", "7.66")).firstMatch
+        XCTAssertTrue(correction.waitForExistence(timeout: 5))
+        XCTAssertTrue(correction.label.contains("−"))
+    }
+
+    @MainActor
+    func testInvestmentUpdateShowsBalanceAndHistory() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-stage1-test-suite", "Stage2B3Investment." + UUID().uuidString]
+        app.launch()
+        app.tabBars.buttons["Accounts"].tap()
+        let add = app.buttons["Add Account"]
+        for _ in 0..<4 where !add.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        add.tap()
+        app.buttons["Investment"].firstMatch.tap()
+        let name = app.textFields["Account Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap(); name.typeText("Fund Test")
+        let balance = app.textFields["Balance"]
+        balance.tap(); balance.typeText("20.00"); app.toolbars.buttons["Done"].tap()
+        for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
+        app.buttons["Save Account"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "accounts.row.", "Fund Test")).firstMatch
+        for _ in 0..<4 where !row.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        let rowID = row.identifier
+        row.tap()
+        app.buttons["Update Value"].tap()
+        let target = app.textFields["New value"]
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        target.tap(); target.typeText("17.50"); app.toolbars.buttons["Done"].tap()
+        app.buttons["investment.review"].tap()
+        app.buttons["Confirm Update"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Account"].waitForExistence(timeout: 5))
+        app.navigationBars["Edit Account"].buttons["Close"].tap()
+        XCTAssertTrue(app.buttons[rowID].label.contains("17.50"))
+        app.tabBars.buttons["Home"].tap()
+        let viewAll = app.buttons["View All"]
+        for _ in 0..<4 where !viewAll.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        viewAll.tap()
+        app.buttons["All Type"].tap()
+        app.buttons["Investment P/L"].tap()
+        let loss = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Investment P/L", "2.50")).firstMatch
+        XCTAssertTrue(loss.waitForExistence(timeout: 5))
+        XCTAssertTrue(loss.label.contains("−"))
+    }
+
+    @MainActor
     private func assertSelected(_ tab: XCUIElement) {
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tab)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
