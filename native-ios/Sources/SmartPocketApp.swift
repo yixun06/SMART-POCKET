@@ -257,13 +257,13 @@ struct PocketTabs: View {
                     }
             }
             .sheet(item: $ledgerEdit) { entry in
-                PocketTransactionSheet(entry: entry, editing: true, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], onSave: saveEntry)
+                PocketTransactionSheet(entry: entry, editing: true, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], onSave: { saveEntry($0, lazy: false) })
             }
         }
         .sheet(item: $modal) { item in
             switch item {
             case .transaction(let existing):
-                PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], onSave: saveEntry)
+                PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], onSave: { next in saveEntry(next, lazy: lazyMode && !entries.contains(where: { $0.id == next.id })) })
             case .shortcuts:
                 NavigationStack {
                     List(Shortcut.examples) { shortcut in
@@ -302,13 +302,18 @@ struct PocketTabs: View {
         }
     }
 
-    private func saveEntry(_ next: PocketEntry) -> String? {
+    private func saveEntry(_ next: PocketEntry, lazy: Bool) -> String? {
         guard var candidate = ledger, storageError == nil, let kind = Stage1Kind(rawValue: next.kind.rawValue) else { return "Ledger is unavailable." }
         do {
-            try candidate.upsert(Stage1Entry(id: next.id, title: next.title, minor: Int64(next.minorUnits), kind: kind, accountID: next.account, targetID: next.target, category: next.category?.rawValue, date: next.date))
+            if lazy {
+                try candidate.addLazy(id: next.id, minor: Int64(next.minorUnits), kind: kind, date: next.date)
+            } else {
+                try candidate.upsert(Stage1Entry(id: next.id, title: next.title, minor: Int64(next.minorUnits), kind: kind, accountID: next.account, targetID: next.target, category: next.category?.rawValue, date: next.date))
+            }
             persist(candidate)
             return storageError
         } catch Stage1Error.insufficientFunds { return "Insufficient balance." }
+        catch Stage1Error.missingAccount { return "No eligible account found for this transaction." }
         catch { return "This transaction could not be saved. Check the account and amount." }
     }
 
@@ -702,7 +707,7 @@ private struct PocketTransactionSheet: View {
                     }.buttonStyle(.plain).accessibilityLabel(key == "delete" ? "Delete digit" : key)
                 }
             }
-            Text("Local preview · " + (accounts.first(where: { $0.id == account })?.name ?? "No account"))
+            Text(kind == .income ? "Income goes to Savings" : "Expenses use Daily Use accounts")
                 .font(.footnote).foregroundStyle(PocketPalette.muted)
         }.padding(22)
     }

@@ -4,6 +4,29 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
+    func testLazySaveAndInsufficientFunds() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2." + UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        let total = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let before = total.label
+        app.tabBars.buttons["Add"].tap()
+        XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 8))
+        app.buttons["5"].tap()
+        app.buttons["Add Expense"].tap()
+        XCTAssertTrue(total.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(total.label, before)
+        app.tabBars.buttons["Add"].tap()
+        XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 8))
+        for _ in 0..<7 { app.buttons["9"].tap() }
+        app.buttons["Add Expense"].tap()
+        XCTAssertTrue(app.alerts["Unable to save"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Insufficient balance."].exists)
+    }
+
+    @MainActor
     func testOriginalNavigationAndSaveExpense() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY"]

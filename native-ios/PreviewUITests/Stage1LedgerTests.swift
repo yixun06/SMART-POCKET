@@ -1,6 +1,57 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testLazyAllocationAndAtomicFailure() throws {
+        let a = UUID(), b = UUID(), s = UUID(), inv = UUID()
+        var primary = Stage1Account(id: b, name: "Primary", liquid: true, openingMinor: 200, bucket: "Daily Use")
+        primary.isPrimary = true
+        var ledger = Stage1Ledger(accounts: [
+            .init(id: a, name: "Daily", liquid: true, openingMinor: 300), primary,
+            .init(id: s, name: "Savings", liquid: true, openingMinor: 400, bucket: "Savings"),
+            .init(id: inv, name: "Investment", liquid: false, openingMinor: 900, type: "Investment", bucket: "Daily Use")], entries: [])
+        try ledger.addLazy(id: UUID(), minor: 350, kind: .expense, date: Date())
+        XCTAssertEqual(ledger.entries[0].splits, [.init(accountID: b, minor: 200), .init(accountID: a, minor: 150)])
+        XCTAssertEqual(ledger.entries[0].category, "daily_use")
+        let before = ledger
+        XCTAssertThrowsError(try ledger.addLazy(id: UUID(), minor: 151, kind: .expense, date: Date()))
+        XCTAssertEqual(ledger, before)
+        try ledger.addLazy(id: UUID(), minor: 151, kind: .expense, date: Date(), allowSavingsFallback: true)
+        XCTAssertEqual(try ledger.balances()[s], 399)
+        try ledger.addLazy(id: UUID(), minor: 101, kind: .income, date: Date())
+        XCTAssertEqual(try ledger.balances()[s], 500)
+        XCTAssertEqual(ledger.entries.last?.category, "savings")
+        XCTAssertEqual(try ledger.balances()[inv], 900)
+    }
+
+    func testStage1StateMigrationPreservesBytesAndIDs() throws {
+        let suite = "Stage2Tests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let id = UUID()
+        let original = Stage1Ledger(accounts: [.init(id: id, name: "Savings", liquid: true, openingMinor: 500, bucket: "Savings")], entries: [])
+        let data = try JSONEncoder().encode(original)
+        defaults.set(data, forKey: Stage1Store.stage1Key)
+        let store = Stage1Store(defaults: defaults)
+        var migrated = try store.load()
+        XCTAssertEqual(migrated, original)
+        try migrated.addLazy(id: UUID(), minor: 1, kind: .income, date: Date())
+        try store.save(migrated)
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.stage1Key), data)
+        XCTAssertEqual(try store.load(), migrated)
+        XCTAssertEqual(try store.load().balances()[id], 501)
+    }
+
+    func testLazySplitLimitAndMissingIncomePool() throws {
+        let accounts = (0..<11).map { _ in Stage1Account(id: UUID(), name: "Daily", liquid: true, openingMinor: 1) }
+        var ledger = Stage1Ledger(accounts: accounts, entries: [])
+        let before = ledger
+        XCTAssertThrowsError(try ledger.addLazy(id: UUID(), minor: 11, kind: .expense, date: Date()))
+        XCTAssertEqual(ledger, before)
+        XCTAssertThrowsError(try ledger.addLazy(id: UUID(), minor: 1, kind: .income, date: Date()))
+        XCTAssertEqual(ledger, before)
+        try ledger.addLazy(id: UUID(), minor: 10, kind: .expense, date: Date())
+        XCTAssertEqual(ledger.entries.first?.splits?.count, 10)
+    }
     func testAtomicTransferAndEdit() throws {
         let a = UUID(), b = UUID(), id = UUID()
         var ledger = Stage1Ledger(accounts: [.init(id: a, name: "A", liquid: true, openingMinor: 1001), .init(id: b, name: "B", liquid: true, openingMinor: 0)], entries: [])
