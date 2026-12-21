@@ -8,17 +8,47 @@ final class PreviewUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2B2." + UUID().uuidString]
         app.launch()
+        XCTAssertTrue(app.buttons["Operating mode"].waitForExistence(timeout: 15))
         app.buttons["Operating mode"].tap()
         XCTAssertTrue(app.staticTexts["Current: Detailed Mode"].waitForExistence(timeout: 5))
-        app.buttons["Lazy Mode"].tap()
-        app.buttons["Switch to Lazy Mode"].tap()
-        XCTAssertTrue(app.staticTexts["Switched to Lazy Mode"].waitForExistence(timeout: 5))
-        app.alerts.buttons["OK"].tap()
+        let lazyCard = app.buttons["mode.option.lazy"]
+        XCTAssertTrue(lazyCard.waitForExistence(timeout: 5))
+        lazyCard.tap()
+        let confirmLazy = app.buttons["Switch to Lazy Mode"]
+        XCTAssertTrue(confirmLazy.waitForExistence(timeout: 5))
+        confirmLazy.tap()
+        let success = app.alerts["Operating Mode"]
+        XCTAssertTrue(success.waitForExistence(timeout: 5))
+        XCTAssertTrue(success.staticTexts["Switched to Lazy Mode"].waitForExistence(timeout: 5))
+        success.buttons["OK"].tap()
         XCTAssertTrue(app.staticTexts["Current: Lazy Mode"].waitForExistence(timeout: 5))
         app.terminate()
         app.launch()
         app.buttons["Operating mode"].tap()
         XCTAssertTrue(app.staticTexts["Current: Lazy Mode"].waitForExistence(timeout: 5))
+        app.navigationBars["Operating Mode"].buttons["Close"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Settings"].tap()
+        let settingsMode = app.buttons["settings.Operating Mode"]
+        for _ in 0..<4 where !settingsMode.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(settingsMode.waitForExistence(timeout: 5))
+        settingsMode.tap()
+        XCTAssertTrue(app.staticTexts["Current: Lazy Mode"].waitForExistence(timeout: 5))
+        let detailedCard = app.buttons["mode.option.detailed"]
+        XCTAssertTrue(detailedCard.waitForExistence(timeout: 5))
+        detailedCard.tap()
+        let confirmDetailed = app.buttons["Switch to Detailed Mode"]
+        XCTAssertTrue(confirmDetailed.waitForExistence(timeout: 5))
+        confirmDetailed.tap()
+        XCTAssertTrue(success.waitForExistence(timeout: 5))
+        XCTAssertTrue(success.staticTexts["Switched to Detailed Mode"].waitForExistence(timeout: 5))
+        success.buttons["OK"].tap()
+        XCTAssertTrue(app.staticTexts["Current: Detailed Mode"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["Operating mode"].waitForExistence(timeout: 15))
+        app.buttons["Operating mode"].tap()
+        XCTAssertTrue(app.staticTexts["Current: Detailed Mode"].waitForExistence(timeout: 5))
     }
 
     @MainActor

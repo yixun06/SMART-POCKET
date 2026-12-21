@@ -1121,6 +1121,7 @@ struct SecondaryModeEditor: View {
                 }
             }.pocketSecondaryCard(tint: true)
         }.buttonStyle(.plain)
+            .accessibilityIdentifier(mode ? "mode.option.lazy" : "mode.option.detailed")
     }
 }
 

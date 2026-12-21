@@ -1,6 +1,31 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testStandalonePoolsIncludingInvestmentSurviveModeRoundTrip() throws {
+        let suite = "Stage2B2Pools." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let daily = UUID(), savings = UUID(), investment = UUID()
+        let history = [Stage1Entry(id: UUID(), title: "Investment history", minor: 100, kind: .income, accountID: investment, targetID: nil, category: nil, date: Date())]
+        var ledger = Stage1Ledger(accounts: [
+            .init(id: daily, name: "Daily pool", liquid: true, openingMinor: 500),
+            .init(id: savings, name: "Savings pool", liquid: true, openingMinor: 200, bucket: "Savings"),
+            .init(id: investment, name: "Investment pool", liquid: false, openingMinor: 900, type: "Investment", bucket: "Investment")
+        ], entries: history, lazyMode: true)
+        let accounts = ledger.accounts, balances = try ledger.balances()
+        let store = Stage1Store(defaults: defaults)
+        for mode in [false, true] {
+            try ledger.switchMode(lazy: mode)
+            try store.save(ledger)
+            ledger = try store.load()
+            XCTAssertEqual(ledger.lazyMode, mode)
+            XCTAssertEqual(ledger.accounts, accounts)
+            XCTAssertEqual(ledger.entries, history)
+            XCTAssertEqual(try ledger.balances(), balances)
+            XCTAssertEqual(try ledger.balances()[investment], 1000)
+        }
+    }
+
     func testModeTransitionPreservesHistoryAndPersists() throws {
         let suite = "Stage2B2." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
