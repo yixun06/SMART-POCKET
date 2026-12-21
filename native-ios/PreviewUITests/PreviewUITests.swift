@@ -13,14 +13,18 @@ final class PreviewUITests: XCTestCase {
         let toggle = app.switches["settings.savingsFallback"]
         for _ in 0..<4 where !toggle.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.isHittable)
         XCTAssertEqual(toggle.value as? String, "0")
         toggle.tap()
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
         XCTAssertEqual(toggle.value as? String, "1")
         app.terminate()
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Settings"].tap()
         for _ in 0..<4 where !toggle.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "1")
     }
 

@@ -783,8 +783,13 @@ struct PocketSettingsScreen: View {
                 section("App Settings") {
                     row("Operating Mode", "slider.horizontal.3", detail: lazy ? "Lazy Mode" : "Detailed Mode", route: .mode)
                     Divider()
-                    Toggle("Allow Savings fallback", isOn: savingsFallback)
-                        .accessibilityIdentifier("settings.savingsFallback")
+                    HStack {
+                        Text("Allow Savings fallback").accessibilityHidden(true)
+                        Spacer()
+                        Toggle("Allow Savings fallback", isOn: savingsFallback)
+                            .labelsHidden()
+                            .accessibilityIdentifier("settings.savingsFallback")
+                    }
                     Text("Lazy expenses can use Savings when Daily Use is insufficient.")
                         .font(.caption).foregroundStyle(.secondary)
                     Divider()

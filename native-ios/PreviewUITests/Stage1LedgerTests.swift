@@ -21,6 +21,9 @@ final class Stage1LedgerTests: XCTestCase {
         try state.selectPrimary(b)
         XCTAssertEqual(state.orderedAccounts(bucket: "Daily Use").map(\.id), [b, a])
         state.allowSavingsFallback = true
+        try store.save(state)
+        state = try store.load()
+        XCTAssertEqual(state.allowSavingsFallback, true)
         try state.addLazy(id: UUID(), minor: 201, kind: .expense, date: Date())
         XCTAssertEqual(state.entries.last?.splits?.map(\.accountID), [b, a, savings])
         try store.save(state)
