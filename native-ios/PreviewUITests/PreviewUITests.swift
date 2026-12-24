@@ -4,6 +4,81 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
+    func testRecurringPlanPostsExactlyOnceAfterRelaunch() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2E." + UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        let total = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 10))
+        func balance() throws -> Int64 {
+            let text = total.label.replacingOccurrences(of: "Total balance, RM ", with: "").replacingOccurrences(of: ",", with: "")
+            return try XCTUnwrap(Stage1Ledger.parseMinor(text))
+        }
+        let before = try balance()
+        app.tabBars.buttons["Settings"].tap()
+        let recurring = app.buttons["settings.Recurring Transactions"]
+        for _ in 0..<4 where !recurring.isHittable { app.swipeUp() }
+        XCTAssertTrue(recurring.isHittable)
+        recurring.tap()
+        let add = app.buttons["Add Recurring Transaction"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        add.tap()
+        let name = app.textFields["Name"], amount = app.textFields["Amount (MYR)"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap(); name.typeText("Recurring Coffee")
+        amount.tap(); amount.typeText("3.50")
+        XCTAssertEqual(name.value as? String, "Recurring Coffee")
+        XCTAssertEqual(amount.value as? String, "3.50")
+        dismissAccountEntryKeyboard(app)
+        let account = app.buttons["recurring.account"]
+        for _ in 0..<4 where !account.isHittable { app.swipeUp() }
+        XCTAssertTrue(account.waitForExistence(timeout: 15))
+        account.tap()
+        let cash = app.buttons["Cash"]
+        XCTAssertTrue(cash.waitForExistence(timeout: 8))
+        cash.tap()
+        let category = app.buttons["recurring.category"]
+        XCTAssertTrue(category.waitForExistence(timeout: 8))
+        category.tap()
+        let food = app.buttons["Food"]
+        XCTAssertTrue(food.waitForExistence(timeout: 8))
+        food.tap()
+        let save = app.buttons["Save Recurring Plan"]
+        for _ in 0..<4 where !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let edit = app.buttons["Edit Recurring Coffee"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 30))
+        capture("41-recurring-plan")
+        let run = app.buttons["Run Due Now"]
+        for _ in 0..<4 where !run.isHittable { app.swipeUp() }
+        XCTAssertTrue(run.isHittable)
+        run.tap()
+        let result = app.staticTexts["recurring.result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 15))
+        XCTAssertTrue(result.label.contains("Posted: 1"))
+        run.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Posted: 0"), object: result)], timeout: 15), .completed)
+        capture("42-recurring-deduplication")
+        app.terminate(); app.launch()
+        XCTAssertTrue(total.waitForExistence(timeout: 20))
+        XCTAssertEqual(try balance(), before - 350)
+        let viewAll = app.buttons["View All"]
+        for _ in 0..<4 where !viewAll.isHittable { app.swipeUp() }
+        viewAll.tap()
+        XCTAssertTrue(app.navigationBars["All Transactions"].waitForExistence(timeout: 15))
+        let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Recurring Coffee", "RM 3.50")).firstMatch
+        if !entry.waitForExistence(timeout: 8) {
+            let separate = app.buttons.containing(.staticText, identifier: "Recurring Coffee").firstMatch
+            XCTAssertTrue(separate.waitForExistence(timeout: 15))
+            XCTAssertTrue(separate.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "RM 3.50")).firstMatch.exists)
+        }
+        capture("43-recurring-history")
+    }
+
+    @MainActor
     func testMonthlyBudgetPersistsAcrossMonthsAndRelaunch() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2D." + UUID().uuidString]

@@ -126,6 +126,7 @@ struct PocketTabs: View {
             }
         }
     }
+    @Environment(\.scenePhase) private var scenePhase
     @State private var ledger: Stage1Ledger?
     @State private var storageError: String?
     @AppStorage("smart-pocket-native-parity-lazy") private var legacyLazyMode = false
@@ -283,6 +284,38 @@ struct PocketTabs: View {
             return "Unable to switch mode. Your existing data has been preserved."
         }
     }
+    private var recurringPlanBinding: Binding<[Stage1RecurringPlan]> {
+        Binding(get: { ledger?.recurringPlans ?? [] }, set: { _ in })
+    }
+    private var recurringReceiptBinding: Binding<[Stage1RecurringReceipt]> {
+        Binding(get: { ledger?.recurringReceipts ?? [] }, set: { _ in })
+    }
+    private func saveRecurring(_ plan: Stage1RecurringPlan) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do { try candidate.saveRecurringPlan(plan); persist(candidate); return storageError }
+        catch { return "Check the account, amount, category and schedule." }
+    }
+    private func setRecurringActive(_ id: UUID, _ active: Bool) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do { try candidate.setRecurringActive(id, active: active); persist(candidate); return storageError }
+        catch { return "This plan cannot be resumed. Edit its schedule first." }
+    }
+    private func removeRecurring(_ id: UUID) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do { try candidate.deleteRecurringPlan(id); persist(candidate); return storageError }
+        catch { return "Unable to remove the plan." }
+    }
+    private func runRecurring() -> String {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do {
+            let summary = try candidate.runDueRecurrences()
+            if let previous = ledger, candidate != previous { persist(candidate) }
+            if let storageError { return storageError }
+            let counts = "Posted: \(summary.posted) · Failed: \(summary.failed)"
+            return summary.moreDue ? counts + " · More due; run again." : counts
+        } catch { return "Unable to process recurring transactions. Existing data is preserved." }
+    }
+
     private func saveBudget(_ month: Date, _ minor: Int64) -> String? {
         guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
         do { try candidate.setBudget(minor, month: month); persist(candidate); return storageError }
@@ -292,6 +325,28 @@ struct PocketTabs: View {
         entries.filter { $0.kind == .income || $0.kind == .expense }.map { entry in
             .init(id: entry.id, date: entry.date, category: entry.categoryName ?? entry.category?.rawValue ?? "Other", amount: Double(entry.minorUnits) / 100, isIncome: entry.kind == .income)
         }
+    }
+
+    private var settingsScreen: some View {
+        PocketSettingsScreen(
+            onDarkMode: { isDark = $0 },
+            mode: Binding(get: { lazyMode }, set: { _ in }),
+            onMode: switchMode,
+            monthlyBudgetMinor: ledger?.budgetMinor(for: .now) ?? 0,
+            onBudget: saveBudget,
+            onBack: { selection = .home },
+            savingsFallback: fallbackBinding,
+            categories: categoryBinding,
+            onCategorySave: saveCategory,
+            onCategoryDelete: deleteCategory,
+            recurringPlans: recurringPlanBinding,
+            recurringReceipts: recurringReceiptBinding,
+            recurringAccounts: ledger?.accounts ?? [],
+            onRecurringSave: saveRecurring,
+            onRecurringActive: setRecurringActive,
+            onRecurringDelete: removeRecurring,
+            onRecurringRun: runRecurring
+        )
     }
 
     var body: some View {
@@ -321,7 +376,7 @@ struct PocketTabs: View {
                 NavigationStack { PocketStatsScreen(entries: statsEntries, investmentEntries: (ledger?.entries ?? []).filter { $0.kind == .investment }, monthlyBudgets: ledger?.monthlyBudgets ?? [:], onBudget: saveBudget, onBack: { selection = .home }) }
             } label: { tabLabel("Stats", selection == .stats ? "chart.pie.fill" : "chart.pie") }
             Tab(value: Destination.settings) {
-                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, mode: Binding(get: { lazyMode }, set: { _ in }), onMode: switchMode, monthlyBudgetMinor: ledger?.budgetMinor(for: .now) ?? 0, onBudget: saveBudget, onBack: { selection = .home }, savingsFallback: fallbackBinding, categories: categoryBinding, onCategorySave: saveCategory, onCategoryDelete: deleteCategory) }
+                NavigationStack { settingsScreen }
             } label: { tabLabel("Settings", selection == .settings ? "gearshape.fill" : "gearshape") }
         }
         .onAppear {
@@ -329,7 +384,7 @@ struct PocketTabs: View {
             do {
                 let store = Stage1Store(defaults: ledgerDefaults)
                 var state = try store.load()
-                let needsMigration = state.categories == nil || state.shortcuts == nil || state.monthlyBudgets == nil
+                let needsMigration = state.categories == nil || state.shortcuts == nil || state.monthlyBudgets == nil || state.recurringPlans == nil
                 if state.categories == nil { try state.initializeCategories() }
                 if state.shortcuts == nil { try state.initializeShortcuts(seedPreviewExamples: true) }
                 if state.monthlyBudgets == nil {
@@ -341,10 +396,15 @@ struct PocketTabs: View {
                     }
                     try state.initializeBudgets(legacyMinor: oldMinor)
                 }
+                if state.recurringPlans == nil { try state.initializeRecurrences() }
                 if needsMigration { try store.save(state) }
                 ledger = state
+                _ = runRecurring()
             }
             catch { storageError = "Unable to load your ledger. Existing data has been preserved; saving is disabled." }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && ledger != nil { _ = runRecurring() }
         }
         .safeAreaInset(edge: .top) {
             if let storageError { Text(storageError).font(.footnote).foregroundStyle(.white).padding(8).frame(maxWidth: .infinity).background(Color.red) }

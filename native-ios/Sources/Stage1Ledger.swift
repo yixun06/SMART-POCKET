@@ -72,10 +72,46 @@ struct Stage1Shortcut: Codable, Equatable, Identifiable {
     var requiresDetailedReconfirmation: Bool = false
 }
 
+// Civil day keys, rather than elapsed seconds, keep recurring dates independent
+// of daylight-saving transitions and preserve the scheduled calendar day.
+struct Stage1RecurringPlan: Codable, Equatable, Identifiable {
+    var id: UUID
+    var label: String
+    var minor: Int64
+    var kind: Stage1Kind
+    var accountID: UUID
+    var targetID: UUID? = nil
+    var categoryID: UUID? = nil
+    var note: String? = nil
+    var intervalDays: Int
+    var startDay: String
+    var endDay: String
+    var nextDay: String
+    var active: Bool = true
+    var version: Int = 1
+}
+
+struct Stage1RecurringReceipt: Codable, Equatable {
+    var planID: UUID
+    var day: String
+    var version: Int
+    var entryID: UUID?
+    var failure: String?
+    var attempts: Int
+    var succeeded: Bool { entryID != nil && failure == nil }
+}
+
+struct Stage1RecurringSummary: Equatable {
+    var posted = 0
+    var failed = 0
+    var moreDue = false
+}
+
 enum Stage1Error: Error, Equatable {
     case corruptData, invalidAmount, missingAccount, ineligibleAccount, sameAccount, insufficientFunds, overflow
     case invalidCategory, duplicateCategory, categoryInUse
     case invalidShortcut, shortcutNeedsReconfirmation
+    case invalidRecurringPlan
 }
 
 struct Stage1Ledger: Codable, Equatable {
@@ -89,6 +125,207 @@ struct Stage1Ledger: Codable, Equatable {
     var shortcuts: [Stage1Shortcut]? = nil
     // nil marks pre-budget snapshots. Zero removes a month, not a zero limit.
     var monthlyBudgets: [String: Int64]? = nil
+    // nil is a pre-recurring snapshot; empty arrays mean explicitly initialized.
+    var recurringPlans: [Stage1RecurringPlan]? = nil
+    var recurringReceipts: [Stage1RecurringReceipt]? = nil
+
+    static func recurringDay(_ date: Date, calendar: Calendar = Calendar(identifier: .gregorian)) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    static func recurringDate(_ day: String, calendar: Calendar = Calendar(identifier: .gregorian)) -> Date? {
+        let parts = day.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+              (1...9999).contains(y), (1...12).contains(m), (1...31).contains(d),
+              let date = calendar.date(from: DateComponents(year: y, month: m, day: d)),
+              recurringDay(date, calendar: calendar) == day else { return nil }
+        return date
+    }
+
+    private static var recurrenceCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal
+    }
+
+    private static func recurrenceAdvance(_ day: String, by days: Int) throws -> String {
+        let calendar = recurrenceCalendar
+        guard let date = recurringDate(day, calendar: calendar),
+              let next = calendar.date(byAdding: .day, value: days, to: date) else { throw Stage1Error.invalidRecurringPlan }
+        let key = recurringDay(next, calendar: calendar)
+        guard recurringDate(key, calendar: calendar) != nil, key > day else { throw Stage1Error.invalidRecurringPlan }
+        return key
+    }
+
+    private static func firstRecurringDay(start: String, interval: Int, anchor: String) throws -> String {
+        if start >= anchor { return start }
+        let cal = recurrenceCalendar
+        guard let first = recurringDate(start, calendar: cal), let target = recurringDate(anchor, calendar: cal),
+              let distance = cal.dateComponents([.day], from: first, to: target).day,
+              interval > 0 else { throw Stage1Error.invalidRecurringPlan }
+        let jumps = distance / interval + (distance % interval == 0 ? 0 : 1)
+        let (days, overflow) = jumps.multipliedReportingOverflow(by: interval)
+        guard !overflow, days > 0 else { throw Stage1Error.invalidRecurringPlan }
+        return try recurrenceAdvance(start, by: days)
+    }
+
+    private func validateRecurringPlan(_ plan: Stage1RecurringPlan) throws {
+        let cal = Self.recurrenceCalendar
+        guard !plan.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, plan.minor > 0,
+              (1...36500).contains(plan.intervalDays), plan.version > 0,
+              Self.recurringDate(plan.startDay, calendar: cal) != nil,
+              Self.recurringDate(plan.endDay, calendar: cal) != nil,
+              Self.recurringDate(plan.nextDay, calendar: cal) != nil,
+              plan.startDay <= plan.endDay, plan.nextDay >= plan.startDay,
+              !plan.active || plan.nextDay <= plan.endDay,
+              (plan.kind == .expense || plan.kind == .income || plan.kind == .transfer),
+              accounts.contains(where: { $0.id == plan.accountID }) else { throw Stage1Error.invalidRecurringPlan }
+        if plan.kind == .transfer {
+            guard let target = plan.targetID, target != plan.accountID, plan.categoryID == nil,
+                  accounts.contains(where: { $0.id == target }) else { throw Stage1Error.invalidRecurringPlan }
+        } else {
+            guard let id = plan.categoryID, plan.targetID == nil,
+                  categories?.contains(where: { $0.id == id && $0.kind == plan.kind }) == true else { throw Stage1Error.invalidRecurringPlan }
+        }
+    }
+
+    func validateRecurrences() throws {
+        guard let plans = recurringPlans, let receipts = recurringReceipts else {
+            guard recurringPlans == nil, recurringReceipts == nil else { throw Stage1Error.corruptData }
+            return
+        }
+        guard Set(plans.map(\.id)).count == plans.count else { throw Stage1Error.corruptData }
+        for plan in plans { try validateRecurringPlan(plan) }
+        var days = Set<String>()
+        var entryIDs = Set<UUID>()
+        for receipt in receipts {
+            guard Self.recurringDate(receipt.day, calendar: Self.recurrenceCalendar) != nil,
+                  days.insert(receipt.planID.uuidString + "|" + receipt.day).inserted,
+                  receipt.attempts > 0, receipt.version > 0,
+                  (receipt.entryID != nil) != (receipt.failure != nil) else { throw Stage1Error.corruptData }
+            if let id = receipt.entryID {
+                guard entryIDs.insert(id).inserted else { throw Stage1Error.corruptData }
+            }
+        }
+    }
+
+    mutating func initializeRecurrences() throws {
+        if recurringPlans == nil && recurringReceipts == nil {
+            recurringPlans = []
+            recurringReceipts = []
+        }
+        try validateRecurrences()
+    }
+
+    // Editing recomputes the first occurrence on/after today's civil day,
+    // never rewrites prior ledger events or successful receipts.
+    mutating func saveRecurringPlan(_ input: Stage1RecurringPlan, now: Date = .now) throws {
+        guard var plans = recurringPlans, recurringReceipts != nil else { throw Stage1Error.invalidRecurringPlan }
+        var next = input
+        next.label = next.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard next.intervalDays > 0, next.intervalDays <= 36500,
+              Self.recurringDate(next.startDay, calendar: Self.recurrenceCalendar) != nil,
+              Self.recurringDate(next.endDay, calendar: Self.recurrenceCalendar) != nil,
+              next.startDay <= next.endDay else { throw Stage1Error.invalidRecurringPlan }
+        if let index = plans.firstIndex(where: { $0.id == input.id }) {
+            let old = plans[index]
+            let (version, overflow) = old.version.addingReportingOverflow(1)
+            guard !overflow else { throw Stage1Error.invalidRecurringPlan }
+            next.version = version
+            next.active = old.active
+            next.nextDay = try Self.firstRecurringDay(start: next.startDay, interval: next.intervalDays, anchor: Self.recurringDay(now))
+            if next.nextDay > next.endDay { next.active = false }
+            plans[index] = next
+        } else {
+            // A deleted plan's ID is not reusable: receipts still reserve it.
+            guard recurringReceipts?.contains(where: { $0.planID == next.id }) != true else { throw Stage1Error.invalidRecurringPlan }
+            next.version = 1
+            next.nextDay = next.startDay
+            next.active = true
+            plans.append(next)
+        }
+        var candidate = self
+        candidate.recurringPlans = plans
+        try candidate.validateRecurrences()
+        self = candidate
+    }
+
+    mutating func setRecurringActive(_ id: UUID, active: Bool) throws {
+        guard var plans = recurringPlans, let index = plans.firstIndex(where: { $0.id == id }) else { throw Stage1Error.invalidRecurringPlan }
+        guard !active || plans[index].nextDay <= plans[index].endDay else { throw Stage1Error.invalidRecurringPlan }
+        plans[index].active = active
+        var candidate = self
+        candidate.recurringPlans = plans
+        try candidate.validateRecurrences()
+        self = candidate
+    }
+
+    mutating func deleteRecurringPlan(_ id: UUID) throws {
+        guard var plans = recurringPlans, plans.contains(where: { $0.id == id }) else { throw Stage1Error.invalidRecurringPlan }
+        plans.removeAll { $0.id == id }
+        recurringPlans = plans
+    }
+
+    // Every completed posting and its receipt/cursor are held in the same
+    // candidate snapshot. Caller persists once, or keeps the original snapshot.
+    // A failed occurrence retains the cursor and records only the failure.
+    mutating func runDueRecurrences(now: Date = .now, limit: Int = 200) throws -> Stage1RecurringSummary {
+        try validateRecurrences()
+        guard recurringPlans != nil, recurringReceipts != nil, (1...200).contains(limit) else { throw Stage1Error.invalidRecurringPlan }
+        var candidate = self
+        let today = Self.recurringDay(now)
+        var summary = Stage1RecurringSummary()
+        var considered = 0
+        var blocked = Set<UUID>()
+        while considered < limit {
+            guard let plan = candidate.recurringPlans?.filter({ $0.active && $0.nextDay <= today && $0.nextDay <= $0.endDay && !blocked.contains($0.id) }).sorted(by: {
+                $0.nextDay == $1.nextDay ? $0.id.uuidString < $1.id.uuidString : $0.nextDay < $1.nextDay
+            }).first else { break }
+            guard let index = candidate.recurringPlans?.firstIndex(where: { $0.id == plan.id }) else { throw Stage1Error.corruptData }
+            considered += 1
+            let day = plan.nextDay
+            let following = try Self.recurrenceAdvance(day, by: plan.intervalDays)
+            let existing = candidate.recurringReceipts?.first(where: { $0.planID == plan.id && $0.day == day })
+            // A successful occurrence is immutable across edits, retries, and versions.
+            if existing?.succeeded != true {
+                var posting = candidate
+                do {
+                    guard let date = Self.recurringDate(day) else { throw Stage1Error.invalidRecurringPlan }
+                    let label = plan.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = label.flatMap { $0.isEmpty ? nil : $0 } ?? plan.label
+                    let category = posting.categories?.first(where: { $0.id == plan.categoryID })
+                    let entryID = UUID()
+                    try posting.upsert(Stage1Entry(id: entryID, title: title, minor: plan.minor, kind: plan.kind, accountID: plan.accountID, targetID: plan.targetID, category: category?.name, date: date, categoryID: category?.id, source: "recurring"))
+                    let previous = existing?.attempts ?? 0
+                    let (attempts, overflow) = previous.addingReportingOverflow(1)
+                    guard !overflow else { throw Stage1Error.overflow }
+                    posting.recurringReceipts?.removeAll { $0.planID == plan.id && $0.day == day }
+                    posting.recurringReceipts?.append(.init(planID: plan.id, day: day, version: plan.version, entryID: entryID, failure: nil, attempts: attempts))
+                    candidate = posting
+                    summary.posted += 1
+                } catch {
+                    let previous = existing?.attempts ?? 0
+                    let (attempts, overflow) = previous.addingReportingOverflow(1)
+                    guard !overflow else { throw Stage1Error.overflow }
+                    let failure = (error as? Stage1Error) == .insufficientFunds ? "Insufficient balance." : "Check account or recurring plan."
+                    candidate.recurringReceipts?.removeAll { $0.planID == plan.id && $0.day == day }
+                    candidate.recurringReceipts?.append(.init(planID: plan.id, day: day, version: plan.version, entryID: nil, failure: failure, attempts: attempts))
+                    blocked.insert(plan.id)
+                    summary.failed += 1
+                    continue
+                }
+            }
+            candidate.recurringPlans?[index].nextDay = following
+            if following > plan.endDay { candidate.recurringPlans?[index].active = false }
+        }
+        summary.moreDue = candidate.recurringPlans?.contains(where: { $0.active && $0.nextDay <= today && !blocked.contains($0.id) }) ?? false
+        try candidate.validateRecurrences()
+        _ = try candidate.balances()
+        self = candidate
+        return summary
+    }
 
     static func budgetMonth(_ date: Date) -> String {
         let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: date)
@@ -207,6 +444,7 @@ struct Stage1Ledger: Codable, Equatable {
             }
         }
         try candidate.validateShortcuts()
+        try candidate.validateRecurrences()
         guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
         self = candidate
     }
@@ -239,6 +477,7 @@ struct Stage1Ledger: Codable, Equatable {
         candidate.shortcuts = list
         if candidate.lazyMode == nil { candidate.lazyMode = effectiveLazy }
         try candidate.validateShortcuts()
+        try candidate.validateRecurrences()
         guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
         self = candidate
     }
@@ -249,6 +488,7 @@ struct Stage1Ledger: Codable, Equatable {
         var candidate = self
         candidate.shortcuts = list.filter { $0.id != id }
         try candidate.validateShortcuts()
+        try candidate.validateRecurrences()
         guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
         self = candidate
     }
@@ -330,13 +570,17 @@ struct Stage1Ledger: Codable, Equatable {
         guard Self.isOrdinary(next.kind), !next.name.isEmpty, !next.icon.isEmpty else { throw Stage1Error.invalidCategory }
         guard !catalog.contains(where: { $0.id != next.id && $0.kind == next.kind && Self.normalizedCategoryName($0.name) == Self.normalizedCategoryName(next.name) }) else { throw Stage1Error.duplicateCategory }
         if let index = catalog.firstIndex(where: { $0.id == next.id }) {
-            if catalog[index].kind != next.kind && (entries.contains(where: { $0.categoryID == next.id }) || (shortcuts?.contains(where: { $0.categoryID == next.id }) ?? false)) { throw Stage1Error.categoryInUse }
+            let usedByEntry = entries.contains { $0.categoryID == next.id }
+            let usedByShortcut = shortcuts?.contains { $0.categoryID == next.id } ?? false
+            let usedByPlan = recurringPlans?.contains { $0.categoryID == next.id } ?? false
+            if catalog[index].kind != next.kind && (usedByEntry || usedByShortcut || usedByPlan) { throw Stage1Error.categoryInUse }
             catalog[index] = next
         } else { catalog.append(next) }
         var candidate = self
         candidate.categories = catalog
         try candidate.validateCategories()
         try candidate.validateShortcuts()
+        try candidate.validateRecurrences()
         guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
         self = candidate
     }
@@ -346,7 +590,10 @@ struct Stage1Ledger: Codable, Equatable {
     mutating func deleteCategory(_ id: UUID, reassignTo replacement: UUID?) throws {
         try validateCategories()
         guard let catalog = categories, let old = catalog.first(where: { $0.id == id }) else { throw Stage1Error.invalidCategory }
-        let referenced = entries.contains { $0.categoryID == id } || (shortcuts?.contains(where: { $0.categoryID == id }) ?? false)
+        let usedByEntry = entries.contains { $0.categoryID == id }
+        let usedByShortcut = shortcuts?.contains { $0.categoryID == id } ?? false
+        let usedByPlan = recurringPlans?.contains { $0.categoryID == id } ?? false
+        let referenced = usedByEntry || usedByShortcut || usedByPlan
         if referenced && replacement == nil { throw Stage1Error.categoryInUse }
         if let replacement {
             guard replacement != id, catalog.contains(where: { $0.id == replacement && $0.kind == old.kind }) else { throw Stage1Error.invalidCategory }
@@ -357,9 +604,14 @@ struct Stage1Ledger: Codable, Equatable {
             for i in list.indices where list[i].categoryID == id { list[i].categoryID = replacement }
             candidate.shortcuts = list
         }
+        if let replacement, var plans = candidate.recurringPlans {
+            for i in plans.indices where plans[i].categoryID == id { plans[i].categoryID = replacement }
+            candidate.recurringPlans = plans
+        }
         candidate.categories = catalog.filter { $0.id != id }
         try candidate.validateCategories()
         try candidate.validateShortcuts()
+        try candidate.validateRecurrences()
         guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
         self = candidate
     }
@@ -560,7 +812,8 @@ struct Stage1Ledger: Codable, Equatable {
 // Never replace bytes that fail to decode. The caller can surface the error and
 // retain both the old and new keys for recovery.
 struct Stage1Store {
-    static let key = "smart-pocket-native-parity-state-v7"
+    static let key = "smart-pocket-native-parity-state-v8"
+    static let stage2DKey = "smart-pocket-native-parity-state-v7"
     static let stage2C2Key = "smart-pocket-native-parity-state-v6"
     static let legacyBudgetKey = "smart-pocket-native-parity-budget"
     static let stage2C1Key = "smart-pocket-native-parity-state-v5"
@@ -578,38 +831,46 @@ struct Stage1Store {
     func load() throws -> Stage1Ledger {
         if defaults.object(forKey: Self.key) != nil {
             guard let data = defaults.data(forKey: Self.key) else { throw Stage1Error.corruptData }
-            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
+            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+            return state
+        }
+        if defaults.object(forKey: Self.stage2DKey) != nil {
+            guard let data = defaults.data(forKey: Self.stage2DKey),
+                  let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil,
+                  (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil,
+                  (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2C2Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2C2Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
                   (try? state.balances()) != nil, (try? state.validateCategories()) != nil,
-                  (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2C1Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2C1Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2BKey) != nil {
             guard let data = defaults.data(forKey: Self.stage2BKey),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage1Key) != nil {
             guard let data = defaults.data(forKey: Self.stage1Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
             try save(state)
             return state
         }
@@ -650,13 +911,14 @@ struct Stage1Store {
         try state.validateCategories()
         try state.validateShortcuts()
         try state.validateBudgets()
-        if defaults.object(forKey: Self.key) == nil, (defaults.object(forKey: Self.stage2C2Key) != nil || defaults.object(forKey: Self.stage2C1Key) != nil || defaults.object(forKey: Self.stage2BKey) != nil) {
+        try state.validateRecurrences()
+        if defaults.object(forKey: Self.key) == nil, (defaults.object(forKey: Self.stage2DKey) != nil || defaults.object(forKey: Self.stage2C2Key) != nil || defaults.object(forKey: Self.stage2C1Key) != nil || defaults.object(forKey: Self.stage2BKey) != nil) {
             _ = try load()
         }
         if defaults.object(forKey: Self.key) != nil {
             guard let existing = defaults.data(forKey: Self.key),
                   let decoded = try? JSONDecoder().decode(Stage1Ledger.self, from: existing),
-                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil, (try? decoded.validateShortcuts()) != nil, (try? decoded.validateBudgets()) != nil else { throw Stage1Error.corruptData }
+                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil, (try? decoded.validateShortcuts()) != nil, (try? decoded.validateBudgets()) != nil, (try? decoded.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
         }
         let data = try JSONEncoder().encode(state)
         defaults.set(data, forKey: Self.key)

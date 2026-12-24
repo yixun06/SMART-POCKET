@@ -878,6 +878,13 @@ struct PocketSettingsScreen: View {
     var categories: Binding<[Stage1Category]> = .constant([])
     var onCategorySave: ((Stage1Category) -> String?)? = nil
     var onCategoryDelete: ((UUID, UUID?) -> String?)? = nil
+    var recurringPlans: Binding<[Stage1RecurringPlan]> = .constant([])
+    var recurringReceipts: Binding<[Stage1RecurringReceipt]> = .constant([])
+    var recurringAccounts: [Stage1Account] = []
+    var onRecurringSave: ((Stage1RecurringPlan) -> String?)? = nil
+    var onRecurringActive: ((UUID, Bool) -> String?)? = nil
+    var onRecurringDelete: ((UUID) -> String?)? = nil
+    var onRecurringRun: (() -> String)? = nil
 
     @State private var displayName = "Smart Pocket"
     @State private var dark = false
@@ -888,7 +895,6 @@ struct PocketSettingsScreen: View {
     @State private var showBudget = false
     @State private var notice: String? = nil
     @State private var path: Route?
-    @State private var recurring: [SecondaryRecurring] = []
 
     private enum Route: String, Identifiable {
         case profile = "Edit Profile", categories = "Manage Categories"
@@ -999,7 +1005,12 @@ struct PocketSettingsScreen: View {
                     return onCategoryDelete(id, replacement)
                 })
             case .recurring:
-                SecondaryRecurringEditor(items: $recurring, currency: currency)
+                SecondaryRecurringEditor(
+                    plans: recurringPlans, receipts: recurringReceipts, accounts: recurringAccounts, categories: categories.wrappedValue,
+                    onSave: { plan in guard let onRecurringSave else { return "Ledger is unavailable." }; return onRecurringSave(plan) },
+                    onActive: { id, active in guard let onRecurringActive else { return "Ledger is unavailable." }; return onRecurringActive(id, active) },
+                    onDelete: { id in guard let onRecurringDelete else { return "Ledger is unavailable." }; return onRecurringDelete(id) },
+                    onRun: { onRecurringRun?() ?? "Ledger is unavailable." })
             case .mode:
                 SecondaryModeEditor(lazy: mode, onChange: onMode)
             }
@@ -1146,91 +1157,216 @@ private struct SecondaryCategoriesEditor: View {
     }
 }
 
-private struct SecondaryRecurring: Identifiable {
-    var id = UUID()
-    var name = ""
-    var type = "Expense"
-    var amount = 0.0
-    var cadence = "Monthly"
-    var next = Date.now
+private struct SecondaryRecurringDraft: Identifiable {
+    var id: UUID
+    var existing: Stage1RecurringPlan?
+    init(_ plan: Stage1RecurringPlan? = nil) { id = plan?.id ?? UUID(); existing = plan }
 }
 
 private struct SecondaryRecurringEditor: View {
-    @Binding var items: [SecondaryRecurring]
-    var currency: String
-    @State private var edit: SecondaryRecurring?
+    var plans: Binding<[Stage1RecurringPlan]>
+    var receipts: Binding<[Stage1RecurringReceipt]>
+    var accounts: [Stage1Account]
+    var categories: [Stage1Category]
+    var onSave: (Stage1RecurringPlan) -> String?
+    var onActive: (UUID, Bool) -> String?
+    var onDelete: (UUID) -> String?
+    var onRun: () -> String
+    @State private var edit: SecondaryRecurringDraft?
+    @State private var pendingDelete: Stage1RecurringPlan?
+    @State private var notice: String?
+
+    private func failure(for plan: Stage1RecurringPlan) -> String? {
+        receipts.wrappedValue.first(where: { $0.planID == plan.id && $0.day == plan.nextDay })?.failure
+    }
+    private func toggle(_ plan: Stage1RecurringPlan) { notice = onActive(plan.id, !plan.active) }
+    private var orderedPlans: [Stage1RecurringPlan] {
+        plans.wrappedValue.sorted {
+            $0.nextDay == $1.nextDay ? $0.label < $1.label : $0.nextDay < $1.nextDay
+        }
+    }
 
     var body: some View {
         SecondarySheet(title: "Recurring Transactions") {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if items.isEmpty {
+                    if orderedPlans.isEmpty {
                         ContentUnavailableView("No recurring transactions", systemImage: "repeat")
                     }
-                    ForEach(items) { item in
-                        Button { edit = item } label: {
-                            HStack {
-                                SecondaryIcon(name: "repeat")
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.name).font(.subheadline.bold())
-                                    Text(item.type.uppercased()).font(.caption2).foregroundStyle(.secondary)
-                                    Text(item.cadence).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    Text(secondaryMoney(item.amount, currency)).font(.subheadline.bold())
-                                        .foregroundStyle(item.type == "Income" ? SecondaryPalette.green : .primary)
-                                    Text(item.next.formatted(.dateTime.month().day())).font(.caption2)
-                                }
-                            }.pocketSecondaryCard(tint: true)
-                        }.buttonStyle(.plain)
+                    ForEach(orderedPlans) { plan in
+                        SecondaryRecurringRow(plan: plan, account: accounts.first(where: { $0.id == plan.accountID })?.name ?? "Unavailable", failure: failure(for: plan),
+                            onEdit: { edit = .init(plan) }, onToggle: { toggle(plan) }, onDelete: { pendingDelete = plan })
                     }
                     Button("Add Recurring Transaction", systemImage: "plus") { edit = .init() }
                         .frame(maxWidth: .infinity).buttonStyle(.glass)
-                    Text("Preview only. Scheduled entries are not posted automatically.")
+                    Button("Run Due Now") { notice = onRun() }
+                        .frame(maxWidth: .infinity).buttonStyle(.glassProminent)
+                    if let notice { Text(notice).font(.footnote).accessibilityIdentifier("recurring.result") }
+                    Text("Due transactions are checked when you open or return to the app. You can also run them now. They use the selected account and never post the same scheduled day twice.")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding(18)
             }
         }
-        .sheet(item: $edit) { item in
-            SecondaryRecurringForm(item: item, exists: items.contains { $0.id == item.id }, currency: currency) { result in
-                if let index = items.firstIndex(where: { $0.id == result.id }) { items[index] = result }
-                else { items.append(result) }
-                edit = nil
-            }
+        .sheet(item: $edit) { draft in
+            SecondaryRecurringForm(draft: draft, accounts: accounts, categories: categories, onSave: onSave) { edit = nil }
         }
+        .confirmationDialog("Remove recurring plan?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible, presenting: pendingDelete) { plan in
+            Button("Remove Plan", role: .destructive) { notice = onDelete(plan.id); pendingDelete = nil }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: { _ in Text("Existing transactions and execution history will be retained.") }
+    }
+}
+
+private struct SecondaryRecurringRow: View {
+    let plan: Stage1RecurringPlan
+    let account: String
+    let failure: String?
+    let onEdit: () -> Void
+    let onToggle: () -> Void
+    let onDelete: () -> Void
+    private var status: String {
+        if plan.nextDay > plan.endDay { return "Completed" }
+        if !plan.active { return "Paused" }
+        return "Next: " + plan.nextDay
+    }
+    private var subtitle: String {
+        [plan.kind.rawValue, account, "Every \(plan.intervalDays) day(s)"].joined(separator: " · ")
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                SecondaryIcon(name: "repeat")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(plan.label).font(.subheadline.bold())
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    Text(status).font(.caption)
+                }
+                Spacer()
+                Text(ringgit(Int(plan.minor))).font(.subheadline.bold()).monospacedDigit()
+            }
+            if let failure { Label(failure, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red) }
+            HStack {
+                Button("Edit", action: onEdit).accessibilityLabel("Edit " + plan.label)
+                Spacer()
+                Button(plan.active ? "Pause" : "Resume", action: onToggle)
+                    .disabled(plan.nextDay > plan.endDay)
+                    .accessibilityLabel((plan.active ? "Pause " : "Resume ") + plan.label)
+                Spacer()
+                Button("Remove", role: .destructive, action: onDelete).accessibilityLabel("Remove " + plan.label)
+            }.buttonStyle(.glass)
+        }.pocketSecondaryCard(tint: true)
     }
 }
 
 private struct SecondaryRecurringForm: View {
-    @State var item: SecondaryRecurring
-    var exists: Bool
-    var currency: String
-    var onSave: (SecondaryRecurring) -> Void
+    let draft: SecondaryRecurringDraft
+    let accounts: [Stage1Account]
+    let categories: [Stage1Category]
+    let onSave: (Stage1RecurringPlan) -> String?
+    let onClose: () -> Void
+    @State private var label: String
+    @State private var amount: String
+    @State private var kind: Stage1Kind
+    @State private var accountID: UUID?
+    @State private var targetID: UUID?
+    @State private var categoryID: UUID?
+    @State private var note: String
+    @State private var interval: String
+    @State private var start: Date
+    @State private var end: Date
+    @State private var error: String?
+    private enum Field: Hashable { case label, amount, note, interval }
+    @FocusState private var focused: Field?
 
-    var body: some View {
-        SecondarySheet(title: exists ? "Edit Recurring Transaction" : "Add Recurring Transaction") {
-            Form {
-                Section("Transaction") {
-                    HStack {
-                        Text(currency).foregroundStyle(.secondary)
-                        TextField("Amount", value: $item.amount, format: .number).keyboardType(.decimalPad).monospacedDigit()
-                    }.font(.title3.weight(.semibold))
-                    TextField("Name", text: $item.name)
-                    Picker("Type", selection: $item.type) {
-                        ForEach(["Expense", "Income", "Transfer"], id: \.self) { Text($0) }
-                    }
-                }
-                Section("Schedule") {
-                    Picker("Repeat", selection: $item.cadence) {
-                        ForEach(["Daily", "Weekly", "Monthly", "Yearly"], id: \.self) { Text($0) }
-                    }
-                    DatePicker("Next occurrence", selection: $item.next, displayedComponents: .date)
-                }
-                Button("Save") { onSave(item) }.frame(maxWidth: .infinity)
-                    .buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
-                    .disabled(item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.amount.isFinite || item.amount <= 0)
+    init(draft: SecondaryRecurringDraft, accounts: [Stage1Account], categories: [Stage1Category], onSave: @escaping (Stage1RecurringPlan) -> String?, onClose: @escaping () -> Void) {
+        self.draft = draft; self.accounts = accounts; self.categories = categories; self.onSave = onSave; self.onClose = onClose
+        let existing = draft.existing
+        let date = Date()
+        _label = State(initialValue: existing?.label ?? "")
+        _amount = State(initialValue: existing.map { (Decimal($0.minor) / 100).description } ?? "")
+        _kind = State(initialValue: existing?.kind ?? .expense)
+        _accountID = State(initialValue: existing?.accountID)
+        _targetID = State(initialValue: existing?.targetID)
+        _categoryID = State(initialValue: existing?.categoryID)
+        _note = State(initialValue: existing?.note ?? "")
+        _interval = State(initialValue: String(existing?.intervalDays ?? 30))
+        _start = State(initialValue: existing.flatMap { Stage1Ledger.recurringDate($0.startDay) } ?? date)
+        _end = State(initialValue: existing.flatMap { Stage1Ledger.recurringDate($0.endDay) } ?? Calendar.current.date(byAdding: .day, value: 30, to: date) ?? date)
+    }
+    private var accountOptions: [Stage1Account] {
+        accounts.filter { kind != .expense || $0.type.lowercased() != "investment" }
+    }
+    private var categoryOptions: [Stage1Category] { categories.filter { $0.kind == kind } }
+    private var draftPlan: Stage1RecurringPlan? {
+        let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let cents = Stage1Ledger.parseMinor(amount), cents > 0,
+              let days = Int(interval), (1...36500).contains(days),
+              let accountID, accountOptions.contains(where: { $0.id == accountID }),
+              Stage1Ledger.recurringDay(start) <= Stage1Ledger.recurringDay(end) else { return nil }
+        if kind == .transfer {
+            guard let targetID, targetID != accountID, accounts.contains(where: { $0.id == targetID }) else { return nil }
+        } else {
+            guard let categoryID, categoryOptions.contains(where: { $0.id == categoryID }) else { return nil }
+        }
+        let from = Stage1Ledger.recurringDay(start)
+        return Stage1RecurringPlan(id: draft.id, label: name, minor: cents, kind: kind, accountID: accountID, targetID: kind == .transfer ? targetID : nil, categoryID: kind == .transfer ? nil : categoryID, note: note, intervalDays: days, startDay: from, endDay: Stage1Ledger.recurringDay(end), nextDay: from)
+    }
+    private func save() {
+        guard let plan = draftPlan else { return }
+        if let problem = onSave(plan) { error = problem } else { onClose() }
+    }
+    private var transactionSection: some View {
+        Section("Transaction") {
+            TextField("Name", text: $label).focused($focused, equals: .label)
+            TextField("Amount (MYR)", text: $amount).keyboardType(.decimalPad).focused($focused, equals: .amount)
+            Picker("Type", selection: $kind) {
+                Text("Expense").tag(Stage1Kind.expense)
+                Text("Income").tag(Stage1Kind.income)
+                Text("Transfer").tag(Stage1Kind.transfer)
             }
+            TextField("Note (optional)", text: $note).focused($focused, equals: .note)
+        }
+    }
+    private var accountSection: some View {
+        Section("Account and category") {
+            Picker("Account", selection: $accountID) {
+                Text("Select account").tag(Optional<UUID>.none)
+                ForEach(accountOptions) { Text($0.name).tag(Optional($0.id)) }
+            }.accessibilityIdentifier("recurring.account")
+            if kind == .transfer {
+                Picker("Destination", selection: $targetID) {
+                    Text("Select destination").tag(Optional<UUID>.none)
+                    ForEach(accounts.filter { $0.id != accountID }) { Text($0.name).tag(Optional($0.id)) }
+                }
+            } else {
+                Picker("Category", selection: $categoryID) {
+                    Text("Select category").tag(Optional<UUID>.none)
+                    ForEach(categoryOptions) { Text($0.name).tag(Optional($0.id)) }
+                }.accessibilityIdentifier("recurring.category")
+            }
+        }
+    }
+    private var scheduleSection: some View {
+        Section("Schedule") {
+            TextField("Repeat every (days)", text: $interval).keyboardType(.numberPad).focused($focused, equals: .interval)
+            DatePicker("Start date", selection: $start, displayedComponents: .date)
+            DatePicker("End date", selection: $end, displayedComponents: .date)
+        }
+    }
+    var body: some View {
+        SecondarySheet(title: draft.existing == nil ? "Add Recurring Transaction" : "Edit Recurring Transaction") {
+            Form {
+                transactionSection
+                accountSection
+                scheduleSection
+                Button("Save Recurring Plan", action: save).frame(maxWidth: .infinity)
+                    .buttonStyle(.glassProminent).disabled(draftPlan == nil)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { focused = nil } } }
+            .alert("Unable to save recurring plan", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
         }
     }
 }
