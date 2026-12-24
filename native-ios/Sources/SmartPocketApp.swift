@@ -1123,52 +1123,79 @@ private struct PocketShortcutReview: View {
         if shortcut.useDefaultAccount { return !pendingReconfirmation && eligible.contains(where: { $0.id == confirmedID }) }
         return validChoice
     }
+    private var reviewSubtitle: String { [shortcut.kind.rawValue, category.name].joined(separator: " · ") }
+    private var recordTitle: String { "Record " + shortcut.kind.rawValue }
+    private var confirmedAccountName: String {
+        accounts.first(where: { $0.id == confirmedID })?.name ?? "Default account unavailable"
+    }
+    private func requestRecord() {
+        guard mayRecord else { return }
+        do {
+            let over: Int64 = try ledger?.budgetExcess(for: shortcut.kind, minor: shortcut.minor, date: .now) ?? 0
+            guard over > 0 else { record(); return }
+            let amount: String = ringgit(Int(over))
+            budgetWarning = "This expense exceeds the monthly budget by \(amount)."
+            showBudgetWarning = true
+        } catch {
+            error = "Unable to calculate the monthly budget. No transaction was saved."
+        }
+    }
+    private func confirmDefault() {
+        guard let choice else { return }
+        if let problem = onReconfirm(choice) { error = problem }
+        else { confirmedID = choice; pendingReconfirmation = false }
+    }
+
+    private var reviewSection: some View {
+        Section("Review transaction") {
+            Label(shortcut.label, systemImage: category.icon)
+            Text(ringgit(Int(shortcut.minor))).font(.largeTitle.weight(.bold)).monospacedDigit()
+            Text(reviewSubtitle).foregroundStyle(.secondary)
+        }
+    }
+    @ViewBuilder
+    private var accountSection: some View {
+        Section("Account") {
+            if lazyMode {
+                Text(shortcut.kind == .income ? "Income goes to Savings." : "Daily Use first; Savings only if fallback is enabled.")
+            } else if shortcut.useDefaultAccount && !pendingReconfirmation {
+                Text(confirmedAccountName)
+            } else {
+                Picker("Account", selection: $choice) {
+                    Text("Select account").tag(Optional<UUID>.none)
+                    ForEach(eligible) { Text($0.name).tag(Optional($0.id)) }
+                }
+                if shortcut.useDefaultAccount && pendingReconfirmation {
+                    Text("Reconfirm the default account after switching to Detailed Mode. This step does not record a transaction.").font(.footnote)
+                    Button("Confirm Default Account", action: confirmDefault).disabled(!validChoice)
+                }
+            }
+        }
+    }
+    private var recordButton: some View {
+        Button(recordTitle, action: requestRecord)
+            .frame(maxWidth: .infinity)
+            .buttonStyle(.glassProminent)
+            .disabled(!mayRecord)
+    }
+    private var reviewForm: some View {
+        Form {
+            reviewSection
+            accountSection
+            recordButton
+        }
+    }
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Review transaction") {
-                    Label(shortcut.label, systemImage: category.icon)
-                    Text(ringgit(Int(shortcut.minor))).font(.largeTitle.weight(.bold)).monospacedDigit()
-                    Text(shortcut.kind.rawValue + " · " + category.name).foregroundStyle(.secondary)
-                }
-                Section("Account") {
-                    if lazyMode {
-                        Text(shortcut.kind == .income ? "Income goes to Savings." : "Daily Use first; Savings only if fallback is enabled.")
-                    } else if shortcut.useDefaultAccount && !pendingReconfirmation {
-                        Text(accounts.first(where: { $0.id == confirmedID })?.name ?? "Default account unavailable")
-                    } else {
-                        Picker("Account", selection: $choice) {
-                            Text("Select account").tag(Optional<UUID>.none)
-                            ForEach(eligible) { Text($0.name).tag(Optional($0.id)) }
-                        }
-                        if shortcut.useDefaultAccount && pendingReconfirmation {
-                            Text("Reconfirm the default account after switching to Detailed Mode. This step does not record a transaction.").font(.footnote)
-                            Button("Confirm Default Account") {
-                                guard let choice else { return }
-                                if let problem = onReconfirm(choice) { error = problem } else { confirmedID = choice; pendingReconfirmation = false }
-                            }.disabled(!validChoice)
-                        }
-                    }
-                }
-                Button("Record " + shortcut.kind.rawValue) {
-                    guard mayRecord else { return }
-                    do {
-                        let over = try ledger?.budgetExcess(for: shortcut.kind, minor: shortcut.minor, date: .now) ?? 0
-                        if over > 0 {
-                            budgetWarning = "This expense exceeds the monthly budget by " + ringgit(Int(over)) + "."
-                            showBudgetWarning = true
-                        } else { record() }
-                    } catch { error = "Unable to calculate the monthly budget. No transaction was saved." }
-                }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).disabled(!mayRecord)
-            }
-            .navigationTitle("Review Shortcut")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) } }
-            .confirmationDialog("Monthly budget exceeded", isPresented: $showBudgetWarning, titleVisibility: .visible) {
-                Button("Continue") { record() }
-                Button("Cancel", role: .cancel) {}
-            } message: { Text(budgetWarning) }
-            .alert("Unable to record shortcut", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) { error = nil } } message: { Text(error ?? "") }
+            reviewForm
+                .navigationTitle("Review Shortcut")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) } }
+                .confirmationDialog("Monthly budget exceeded", isPresented: $showBudgetWarning, titleVisibility: .visible) {
+                    Button("Continue") { record() }
+                    Button("Cancel", role: .cancel) {}
+                } message: { Text(budgetWarning) }
+                .alert("Unable to record shortcut", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) { error = nil } } message: { Text(error ?? "") }
         }
     }
 }
