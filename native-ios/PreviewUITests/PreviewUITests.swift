@@ -456,10 +456,23 @@ final class PreviewUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2B3." + UUID().uuidString]
         app.launch()
-        let income = app.otherElements["dashboard.metric.Income"]
-        let expense = app.otherElements["dashboard.metric.Expense"]
-        XCTAssertTrue(income.waitForExistence(timeout: 15))
-        let incomeBefore = income.label, expenseBefore = expense.label
+        // SwiftUI can expose grouped text as StaticText or another AX type.
+        // Match the visible monetary label independently of that classification.
+        func dashboardMetric(_ name: String) -> String {
+            let query = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label BEGINSWITH %@", "\(name), RM ")
+            )
+            let element = query.firstMatch
+            XCTAssertTrue(element.waitForExistence(timeout: 15), "Missing dashboard metric: \(name)")
+            XCTAssertEqual(query.count, 1, "Ambiguous dashboard metric: \(name)")
+            let label = element.label
+            let amount = String(label.dropFirst("\(name), RM ".count))
+            XCTAssertNotNil(amount.range(of: #"^[0-9][0-9,]*\.[0-9]{2}$"#, options: .regularExpression),
+                            "Expected a displayed monetary amount for \(name), got: \(label)")
+            return label
+        }
+        let incomeBefore = dashboardMetric("Income")
+        let expenseBefore = dashboardMetric("Expense")
         app.tabBars.buttons["Accounts"].tap()
         let add = app.buttons["Add Account"]
         for _ in 0..<4 where !add.isHittable { app.scrollViews.firstMatch.swipeUp() }
@@ -489,16 +502,16 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(updated.waitForExistence(timeout: 5))
         XCTAssertTrue(updated.label.contains("RM 12.34"))
         app.tabBars.buttons["Home"].tap()
-        XCTAssertEqual(income.label, incomeBefore)
-        XCTAssertEqual(expense.label, expenseBefore)
+        XCTAssertEqual(dashboardMetric("Income"), incomeBefore)
+        XCTAssertEqual(dashboardMetric("Expense"), expenseBefore)
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Accounts"].tap()
         for _ in 0..<4 where !app.buttons[rowID].isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(app.buttons[rowID].label.contains("RM 12.34"))
         app.tabBars.buttons["Home"].tap()
-        XCTAssertEqual(income.label, incomeBefore)
-        XCTAssertEqual(expense.label, expenseBefore)
+        XCTAssertEqual(dashboardMetric("Income"), incomeBefore)
+        XCTAssertEqual(dashboardMetric("Expense"), expenseBefore)
         let viewAll = app.buttons["View All"]
         for _ in 0..<4 where !viewAll.isHittable { app.scrollViews.firstMatch.swipeUp() }
         viewAll.tap()

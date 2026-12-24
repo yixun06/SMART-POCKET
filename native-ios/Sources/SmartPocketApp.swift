@@ -439,7 +439,8 @@ struct PocketTabs: View {
                 .background(tint.opacity(0.86), in: Capsule())
             Text(ringgit(value)).font(.subheadline.weight(.bold)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(label), \(ringgit(value))")
             .accessibilityIdentifier("dashboard.metric." + label)
     }
 }
