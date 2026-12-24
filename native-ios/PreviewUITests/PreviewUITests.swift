@@ -3,6 +3,40 @@ import XCTest
 final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
+    // Save panel can reopen at Browse/Locations rather than a directory.
+    // Explicitly choose the local device before asking for the system Save action.
+    @MainActor
+    private func saveJSONToLocalFiles(in app: XCUIApplication) throws {
+        let save = app.buttons["Save"].firstMatch
+        let local = app.cells["DOC.sidebar.item.On My iPhone"].firstMatch
+        let deadline = Date().addingTimeInterval(65)
+        while Date() < deadline {
+            if save.exists && save.isHittable && save.isEnabled { save.tap(); return }
+            if local.exists && local.isHittable {
+                local.tap()
+            } else {
+                let label = app.staticTexts["On My iPhone"].firstMatch
+                if label.exists && label.isHittable {
+                    // Location row, not the navigation title in the local folder.
+                    let hierarchy = app.debugDescription
+                    if hierarchy.contains("DOC.sidebar.item.On My iPhone") {
+                        label.tap()
+                    }
+                } else {
+                    let hierarchy = app.debugDescription
+                    if hierarchy.contains("DOC.sidebar.item.On My iPhone") && hierarchy.contains("DOC.sidebar.header.Locations") {
+                        // Actual picker AX cell frame (16,298,370,52) within 402x874.
+                        app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.371)).tap()
+                    }
+                }
+            }
+            if save.waitForExistence(timeout: 5), save.isHittable, save.isEnabled { save.tap(); return }
+        }
+        capture("files-local-save-not-found")
+        XCTFail("The real Files Save action was not available after selecting On My iPhone.")
+        throw NSError(domain: "FilesAcceptance", code: 2)
+    }
+
     // iOS 26 Files shows an empty Recents tab even after saving to On My iPhone.
     // Select the real saved document from Browse instead of assuming Recents indexes it.
     @MainActor
@@ -17,8 +51,12 @@ final class PreviewUITests: XCTestCase {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.94)).tap()
         }
         if file.waitForExistence(timeout: 8) { file.tap(); return }
-        let local = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "On My iPhone")).firstMatch
-        if local.waitForExistence(timeout: 12), local.isHittable { local.tap() }
+        let local = app.cells["DOC.sidebar.item.On My iPhone"].firstMatch
+        if local.waitForExistence(timeout: 12), local.isHittable {
+            local.tap()
+        } else if app.debugDescription.contains("DOC.sidebar.item.On My iPhone") {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.371)).tap()
+        }
         guard file.waitForExistence(timeout: 25) else {
             capture("files-saved-json-not-found")
             XCTFail("Could not locate actual exported document: " + prefix)
@@ -42,9 +80,7 @@ final class PreviewUITests: XCTestCase {
         let fixture = app.buttons["Export synthetic Flutter fixture"]
         XCTAssertTrue(fixture.waitForExistence(timeout: 15))
         fixture.tap()
-        let save = app.buttons["Save"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 20))
-        save.tap()
+        try saveJSONToLocalFiles(in: app)
         let notice = app.staticTexts["backup.notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 25))
         XCTAssertEqual(notice.label, "Synthetic Flutter fixture exported.")
@@ -108,12 +144,7 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(export.waitForExistence(timeout: 15))
         export.tap()
         // This is the actual system Files save sheet, not an in-app mock.
-        let save = app.buttons["Save"].firstMatch
-        if !save.waitForExistence(timeout: 20) {
-            capture("44-backup-files-save-sheet")
-            XCTFail("Files save action was not visible"); return
-        }
-        save.tap()
+        try saveJSONToLocalFiles(in: app)
         let exported = app.staticTexts["backup.notice"]
         XCTAssertTrue(exported.waitForExistence(timeout: 30))
         XCTAssertEqual(exported.label, "Backup exported.")
