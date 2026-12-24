@@ -4,6 +4,70 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
+    func testMonthlyBudgetPersistsAndWarningCancelsOrRecordsExactlyOnce() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2D." + UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        let total = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
+        func cents() throws -> Int64 {
+            try XCTUnwrap(Stage1Ledger.parseMinor(total.label.replacingOccurrences(of: "Total balance, RM ", with: "").replacingOccurrences(of: ",", with: "")))
+        }
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let before = try cents()
+        app.tabBars.buttons["Settings"].tap()
+        let budget = app.buttons["settings.Monthly Budget"]
+        for _ in 0..<4 where !budget.isHittable { app.swipeUp() }
+        XCTAssertTrue(budget.isHittable)
+        budget.tap()
+        let alert = app.alerts["Monthly Budget"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        let field = alert.textFields.firstMatch
+        field.tap()
+        let old = field.value as? String ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + "1")
+        XCTAssertEqual(field.value as? String, "1")
+        alert.buttons["Save"].tap()
+        app.tabBars.buttons["Stats"].tap()
+        let savedBudget = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "/ RM 1.00")).firstMatch
+        XCTAssertTrue(savedBudget.waitForExistence(timeout: 30))
+        app.terminate(); app.launch()
+        XCTAssertTrue(total.waitForExistence(timeout: 15))
+        XCTAssertEqual(try cents(), before)
+        app.tabBars.buttons["Stats"].tap()
+        let budgetAmount = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "/ RM 1.00")).firstMatch
+        XCTAssertTrue(budgetAmount.waitForExistence(timeout: 8))
+        app.buttons["Previous month"].tap()
+        XCTAssertTrue(app.staticTexts["No monthly budget set"].waitForExistence(timeout: 5))
+        app.buttons["Next month"].tap()
+        XCTAssertTrue(budgetAmount.waitForExistence(timeout: 5))
+        app.tabBars.buttons["Home"].tap()
+        app.tabBars.buttons["Add"].tap()
+        XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 8))
+        app.buttons["5"].tap()
+        app.buttons["Add Expense"].tap()
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        app.navigationBars["New Transaction"].buttons["Close"].tap()
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        XCTAssertEqual(try cents(), before)
+        app.tabBars.buttons["Add"].tap()
+        XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 8))
+        app.buttons["5"].tap()
+        app.buttons["Add Expense"].tap()
+        let confirm = app.buttons["Continue"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        capture("40-budget-warning")
+        confirm.tap()
+        XCTAssertTrue(total.waitForExistence(timeout: 8))
+        XCTAssertEqual(try cents(), before - 500)
+        app.terminate(); app.launch()
+        XCTAssertTrue(total.waitForExistence(timeout: 15))
+        XCTAssertEqual(try cents(), before - 500)
+    }
+
+    @MainActor
     func testShortcutCreationRelaunchAndLazyExpense() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2C2." + UUID().uuidString]
@@ -71,9 +135,15 @@ final class PreviewUITests: XCTestCase {
         let viewAll = app.buttons["View All"]
         for _ in 0..<4 where !viewAll.isHittable { app.swipeUp() }
         viewAll.tap()
-        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Coffee Habit")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 8))
-        XCTAssertTrue(row.label.contains("RM 3.50"))
+        XCTAssertTrue(app.navigationBars["All Transactions"].waitForExistence(timeout: 15))
+        // History uses a button containing multiple text children. Find the entire
+        // transaction row, not only its title text (verified by the recorded UI).
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Coffee Habit", "RM 3.50")).firstMatch
+        if !row.waitForExistence(timeout: 8) {
+            let separate = app.buttons.containing(.staticText, identifier: "Coffee Habit").firstMatch
+            XCTAssertTrue(separate.waitForExistence(timeout: 15))
+            XCTAssertTrue(separate.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "RM 3.50")).firstMatch.exists)
+        }
         capture("39-shortcut-history")
     }
 

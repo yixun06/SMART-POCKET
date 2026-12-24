@@ -633,7 +633,13 @@ struct PocketStatsScreen: View {
     var entries: [PocketSecondaryEntry] = PocketSecondaryEntry.sample
     var investmentEntries: [Stage1Entry] = []
     var currency = "RM"
-    var budget: Double = 500
+    var monthlyBudgets: [String: Int64] = [:]
+    var onBudget: ((Date, Int64) -> String?)? = nil
+    private var budget: Double { Double(monthlyBudgets[Stage1Ledger.budgetMonth(month)] ?? 0) / 100 }
+    @State private var budgetDraft = ""
+    @State private var showBudgetEditor = false
+    @State private var budgetError: String?
+    private var parsedBudget: Int64? { Stage1Ledger.parseMinor(budgetDraft.trimmingCharacters(in: .whitespacesAndNewlines)) }
     var onBack: (() -> Void)? = nil
     @State private var month = Calendar.current.dateInterval(of: .month, for: .now)?.start ?? .now
     @State private var day: Date? = nil
@@ -682,6 +688,17 @@ struct PocketStatsScreen: View {
                     .accessibilityHint("PDF export is unavailable in this preview")
             }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 24)
         }
+        .alert("Monthly Budget", isPresented: $showBudgetEditor) {
+            TextField("Monthly Budget", text: $budgetDraft).keyboardType(.decimalPad)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                guard let value = parsedBudget else { return }
+                budgetError = onBudget?(month, value)
+            }.disabled(parsedBudget == nil)
+        } message: { Text("Set the budget for this selected month. Enter 0 to remove it.") }
+        .alert("Unable to save budget", isPresented: Binding(get: { budgetError != nil }, set: { if !$0 { budgetError = nil } })) {
+            Button("OK", role: .cancel) { budgetError = nil }
+        } message: { Text(budgetError ?? "") }
         .sheet(isPresented: $showMonths) {
             SecondarySheet(title: "Select Month") {
                 Form {
@@ -696,7 +713,15 @@ struct PocketStatsScreen: View {
 
     private var budgetCard: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("Monthly Budget").font(.headline)
+            HStack {
+                Text("Monthly Budget").font(.headline)
+                Spacer()
+                Button("Edit Budget") {
+                    let value = monthlyBudgets[Stage1Ledger.budgetMonth(month)] ?? 0
+                    budgetDraft = (Decimal(value) / 100).description
+                    showBudgetEditor = true
+                }.buttonStyle(.glass).disabled(onBudget == nil)
+            }
             ZStack {
                 Circle().stroke(.primary.opacity(0.075), lineWidth: 20)
                 Circle().trim(from: 0, to: min(1, max(0, ratio)))
@@ -846,7 +871,8 @@ struct PocketSettingsScreen: View {
     var onDarkMode: ((Bool) -> Void)? = nil
     var mode: Binding<Bool> = .constant(false)
     var onMode: ((Bool) -> String?)? = nil
-    var onBudget: ((Double) -> Void)? = nil
+    var monthlyBudgetMinor: Int64 = 0
+    var onBudget: ((Date, Int64) -> String?)? = nil
     var onBack: (() -> Void)? = nil
     var savingsFallback: Binding<Bool> = .constant(false)
     var categories: Binding<[Stage1Category]> = .constant([])
@@ -856,7 +882,8 @@ struct PocketSettingsScreen: View {
     @State private var displayName = "Smart Pocket"
     @State private var dark = false
     private var lazy: Bool { mode.wrappedValue }
-    @State private var monthlyBudget = 500.0
+    private var monthlyBudget: Double { Double(monthlyBudgetMinor) / 100 }
+    @State private var budgetError: String?
     @State private var budgetDraft = ""
     @State private var showBudget = false
     @State private var notice: String? = nil
@@ -897,7 +924,7 @@ struct PocketSettingsScreen: View {
                     row("Manage Categories", "square.grid.2x2", route: .categories)
                     Divider()
                     row("Monthly Budget", "creditcard", detail: secondaryMoney(monthlyBudget, currency)) {
-                        budgetDraft = monthlyBudget.formatted(.number.grouping(.never).precision(.fractionLength(2)))
+                        budgetDraft = (Decimal(monthlyBudgetMinor) / 100).description
                         showBudget = true
                     }
                     Divider()
@@ -951,12 +978,14 @@ struct PocketSettingsScreen: View {
             Button("Cancel", role: .cancel) {}
             Button("Save") {
                 guard let value = parsedBudget else { return }
-                monthlyBudget = value
-                onBudget?(value)
+                budgetError = onBudget?(.now, value)
             }.disabled(parsedBudget == nil)
         } message: {
             Text("Enter your monthly spending budget in \(currency).")
         }
+        .alert("Unable to save budget", isPresented: Binding(get: { budgetError != nil }, set: { if !$0 { budgetError = nil } })) {
+            Button("OK", role: .cancel) { budgetError = nil }
+        } message: { Text(budgetError ?? "") }
         .sheet(item: $path) { route in
             switch route {
             case .profile:
@@ -977,9 +1006,8 @@ struct PocketSettingsScreen: View {
         }
     }
 
-    private var parsedBudget: Double? {
-        guard let value = try? Double(budgetDraft, format: .number), value.isFinite, value >= 0 else { return nil }
-        return value
+    private var parsedBudget: Int64? {
+        Stage1Ledger.parseMinor(budgetDraft.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

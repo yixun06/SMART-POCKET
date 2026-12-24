@@ -87,6 +87,57 @@ struct Stage1Ledger: Codable, Equatable {
     var categories: [Stage1Category]? = nil
     // nil is a pre-shortcut snapshot; [] means intentionally no shortcuts.
     var shortcuts: [Stage1Shortcut]? = nil
+    // nil marks pre-budget snapshots. Zero removes a month, not a zero limit.
+    var monthlyBudgets: [String: Int64]? = nil
+
+    static func budgetMonth(_ date: Date) -> String {
+        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: date)
+        return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+    }
+
+    func validateBudgets() throws {
+        for (key, minor) in monthlyBudgets ?? [:] {
+            let pieces = key.split(separator: "-", omittingEmptySubsequences: false)
+            guard pieces.count == 2, pieces[0].count == 4, pieces[1].count == 2,
+                  let year = Int(pieces[0]), year > 0, let month = Int(pieces[1]), (1...12).contains(month),
+                  key == String(format: "%04d-%02d", year, month), minor > 0 else { throw Stage1Error.corruptData }
+        }
+    }
+
+    mutating func initializeBudgets(legacyMinor: Int64? = nil, date: Date = .now) throws {
+        if monthlyBudgets != nil { try validateBudgets(); return }
+        var candidate = self
+        candidate.monthlyBudgets = [:]
+        if let legacyMinor, legacyMinor > 0 { candidate.monthlyBudgets?[Self.budgetMonth(date)] = legacyMinor }
+        try candidate.validateBudgets()
+        self = candidate
+    }
+
+    mutating func setBudget(_ minor: Int64, month: Date) throws {
+        guard minor >= 0, var budgets = monthlyBudgets else { throw Stage1Error.invalidAmount }
+        let key = Self.budgetMonth(month)
+        if minor == 0 { budgets.removeValue(forKey: key) } else { budgets[key] = minor }
+        var candidate = self
+        candidate.monthlyBudgets = budgets
+        try candidate.validateBudgets()
+        self = candidate
+    }
+
+    func budgetMinor(for month: Date) -> Int64 { monthlyBudgets?[Self.budgetMonth(month)] ?? 0 }
+
+    func budgetExcess(for kind: Stage1Kind, minor: Int64, date: Date, replacing: UUID? = nil) throws -> Int64 {
+        guard kind == .expense, minor > 0 else { return 0 }
+        let limit = budgetMinor(for: date)
+        guard limit > 0 else { return 0 }
+        var total = minor
+        let key = Self.budgetMonth(date)
+        for entry in entries where entry.kind == .expense && entry.id != replacing && Self.budgetMonth(entry.date) == key {
+            let (sum, overflow) = total.addingReportingOverflow(entry.minor)
+            guard !overflow else { throw Stage1Error.overflow }
+            total = sum
+        }
+        return max(0, total - limit)
+    }
 
     private static func isOrdinary(_ kind: Stage1Kind) -> Bool { kind == .expense || kind == .income }
     private static func normalizedCategoryName(_ name: String) -> String {
@@ -509,7 +560,9 @@ struct Stage1Ledger: Codable, Equatable {
 // Never replace bytes that fail to decode. The caller can surface the error and
 // retain both the old and new keys for recovery.
 struct Stage1Store {
-    static let key = "smart-pocket-native-parity-state-v6"
+    static let key = "smart-pocket-native-parity-state-v7"
+    static let stage2C2Key = "smart-pocket-native-parity-state-v6"
+    static let legacyBudgetKey = "smart-pocket-native-parity-budget"
     static let stage2C1Key = "smart-pocket-native-parity-state-v5"
     static let stage2BKey = "smart-pocket-native-parity-state-v4"
     static let stage2Key = "smart-pocket-native-parity-state-v3"
@@ -525,31 +578,38 @@ struct Stage1Store {
     func load() throws -> Stage1Ledger {
         if defaults.object(forKey: Self.key) != nil {
             guard let data = defaults.data(forKey: Self.key) else { throw Stage1Error.corruptData }
-            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
+            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
+            return state
+        }
+        if defaults.object(forKey: Self.stage2C2Key) != nil {
+            guard let data = defaults.data(forKey: Self.stage2C2Key),
+                  let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil,
+                  (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2C1Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2C1Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2BKey) != nil {
             guard let data = defaults.data(forKey: Self.stage2BKey),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage1Key) != nil {
             guard let data = defaults.data(forKey: Self.stage1Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil else { throw Stage1Error.corruptData }
             try save(state)
             return state
         }
@@ -589,13 +649,14 @@ struct Stage1Store {
         _ = try state.balances()
         try state.validateCategories()
         try state.validateShortcuts()
-        if defaults.object(forKey: Self.key) == nil, (defaults.object(forKey: Self.stage2C1Key) != nil || defaults.object(forKey: Self.stage2BKey) != nil) {
+        try state.validateBudgets()
+        if defaults.object(forKey: Self.key) == nil, (defaults.object(forKey: Self.stage2C2Key) != nil || defaults.object(forKey: Self.stage2C1Key) != nil || defaults.object(forKey: Self.stage2BKey) != nil) {
             _ = try load()
         }
         if defaults.object(forKey: Self.key) != nil {
             guard let existing = defaults.data(forKey: Self.key),
                   let decoded = try? JSONDecoder().decode(Stage1Ledger.self, from: existing),
-                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil, (try? decoded.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
+                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil, (try? decoded.validateShortcuts()) != nil, (try? decoded.validateBudgets()) != nil else { throw Stage1Error.corruptData }
         }
         let data = try JSONEncoder().encode(state)
         defaults.set(data, forKey: Self.key)

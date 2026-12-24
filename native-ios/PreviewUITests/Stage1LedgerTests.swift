@@ -1,6 +1,54 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testMonthlyBudgetsMigrateAndPersistIndependently() throws {
+        let suite = "Stage2D." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let id = UUID()
+        var state = Stage1Ledger(accounts: [.init(id: id, name: "Cash", liquid: true, openingMinor: 12000)], entries: [])
+        try state.initializeCategories()
+        try state.initializeShortcuts()
+        let old = try JSONEncoder().encode(state)
+        defaults.set(old, forKey: Stage1Store.stage2C2Key)
+        let store = Stage1Store(defaults: defaults)
+        state = try store.load()
+        let month = Date(), next = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: month))
+        try state.initializeBudgets(legacyMinor: 25000, date: month)
+        XCTAssertEqual(state.budgetMinor(for: month), 25000)
+        XCTAssertEqual(state.budgetMinor(for: next), 0)
+        try state.setBudget(4200, month: next)
+        try store.save(state)
+        var loaded = try store.load()
+        XCTAssertEqual(loaded.budgetMinor(for: month), 25000)
+        XCTAssertEqual(loaded.budgetMinor(for: next), 4200)
+        XCTAssertEqual(try loaded.balances(), [id: 12000])
+        XCTAssertThrowsError(try loaded.setBudget(-1, month: month))
+        try loaded.setBudget(0, month: month)
+        try store.save(loaded)
+        XCTAssertEqual(try store.load().budgetMinor(for: month), 0)
+        XCTAssertEqual(try store.load().budgetMinor(for: next), 4200)
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.stage2C2Key), old)
+    }
+
+    func testBudgetProjectionCountsExactExpenseAndExcludesEditedEntry() throws {
+        let a = UUID(), b = UUID(), entryID = UUID(), month = Date()
+        var state = Stage1Ledger(accounts: [
+            .init(id: a, name: "Daily", liquid: true, openingMinor: 10000),
+            .init(id: b, name: "Savings", liquid: true, openingMinor: 10000)
+        ], entries: [.init(id: entryID, title: "Split", minor: 750, kind: .expense, accountID: a, targetID: nil, category: "Food", date: month, splits: [.init(accountID: a, minor: 500), .init(accountID: b, minor: 250)])])
+        try state.initializeBudgets()
+        try state.setBudget(1000, month: month)
+        let snapshot = state
+        XCTAssertEqual(try state.budgetExcess(for: .expense, minor: 250, date: month), 0)
+        XCTAssertEqual(try state.budgetExcess(for: .expense, minor: 251, date: month), 1)
+        XCTAssertEqual(try state.budgetExcess(for: .expense, minor: 1100, date: month, replacing: entryID), 100)
+        XCTAssertEqual(try state.budgetExcess(for: .income, minor: 50000, date: month), 0)
+        let next = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: month))
+        XCTAssertEqual(try state.budgetExcess(for: .expense, minor: 50000, date: next), 0)
+        XCTAssertEqual(state, snapshot)
+    }
+
     func testShortcutMigrationPersistedIDsAndModeReconfirmation() throws {
         let suite = "Stage2C2." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

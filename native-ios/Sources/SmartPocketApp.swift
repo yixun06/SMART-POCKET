@@ -131,7 +131,6 @@ struct PocketTabs: View {
     @AppStorage("smart-pocket-native-parity-lazy") private var legacyLazyMode = false
     private var lazyMode: Bool { ledger?.lazyMode ?? legacyLazyMode }
     @AppStorage("smart-pocket-native-parity-dark") private var isDark = false
-    @AppStorage("smart-pocket-native-parity-budget") private var budgetMajor = 500.0
     @State private var selection = Destination.home
     private var tabSelection: Binding<Destination> {
         Binding(get: { selection }, set: { next in
@@ -284,6 +283,11 @@ struct PocketTabs: View {
             return "Unable to switch mode. Your existing data has been preserved."
         }
     }
+    private func saveBudget(_ month: Date, _ minor: Int64) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do { try candidate.setBudget(minor, month: month); persist(candidate); return storageError }
+        catch { return "Unable to save monthly budget." }
+    }
     private var statsEntries: [PocketSecondaryEntry] {
         entries.filter { $0.kind == .income || $0.kind == .expense }.map { entry in
             .init(id: entry.id, date: entry.date, category: entry.categoryName ?? entry.category?.rawValue ?? "Other", amount: Double(entry.minorUnits) / 100, isIncome: entry.kind == .income)
@@ -314,10 +318,10 @@ struct PocketTabs: View {
             } label: { tabLabel("Accounts", selection == .accounts ? "wallet.bifold.fill" : "wallet.bifold") }
             Tab("Add", systemImage: "plus", value: Destination.add) { Color.clear }
             Tab(value: Destination.stats) {
-                NavigationStack { PocketStatsScreen(entries: statsEntries, investmentEntries: (ledger?.entries ?? []).filter { $0.kind == .investment }, budget: budgetMajor, onBack: { selection = .home }) }
+                NavigationStack { PocketStatsScreen(entries: statsEntries, investmentEntries: (ledger?.entries ?? []).filter { $0.kind == .investment }, monthlyBudgets: ledger?.monthlyBudgets ?? [:], onBudget: saveBudget, onBack: { selection = .home }) }
             } label: { tabLabel("Stats", selection == .stats ? "chart.pie.fill" : "chart.pie") }
             Tab(value: Destination.settings) {
-                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, mode: Binding(get: { lazyMode }, set: { _ in }), onMode: switchMode, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }, savingsFallback: fallbackBinding, categories: categoryBinding, onCategorySave: saveCategory, onCategoryDelete: deleteCategory) }
+                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, mode: Binding(get: { lazyMode }, set: { _ in }), onMode: switchMode, monthlyBudgetMinor: ledger?.budgetMinor(for: .now) ?? 0, onBudget: saveBudget, onBack: { selection = .home }, savingsFallback: fallbackBinding, categories: categoryBinding, onCategorySave: saveCategory, onCategoryDelete: deleteCategory) }
             } label: { tabLabel("Settings", selection == .settings ? "gearshape.fill" : "gearshape") }
         }
         .onAppear {
@@ -325,9 +329,18 @@ struct PocketTabs: View {
             do {
                 let store = Stage1Store(defaults: ledgerDefaults)
                 var state = try store.load()
-                let needsMigration = state.categories == nil || state.shortcuts == nil
+                let needsMigration = state.categories == nil || state.shortcuts == nil || state.monthlyBudgets == nil
                 if state.categories == nil { try state.initializeCategories() }
                 if state.shortcuts == nil { try state.initializeShortcuts(seedPreviewExamples: true) }
+                if state.monthlyBudgets == nil {
+                    var oldMinor: Int64? = nil
+                    if let raw = ledgerDefaults.object(forKey: Stage1Store.legacyBudgetKey) {
+                        guard let number = raw as? NSNumber, number.doubleValue.isFinite, number.doubleValue >= 0,
+                              let parsed = Stage1Ledger.parseMinor(String(format: "%.2f", number.doubleValue)) else { throw Stage1Error.corruptData }
+                        oldMinor = parsed
+                    }
+                    try state.initializeBudgets(legacyMinor: oldMinor)
+                }
                 if needsMigration { try store.save(state) }
                 ledger = state
             }
@@ -361,7 +374,7 @@ struct PocketTabs: View {
             case .runShortcut(let id):
                 if let shortcut = ledger?.shortcuts?.first(where: { $0.id == id }),
                    let category = ledger?.categories?.first(where: { $0.id == shortcut.categoryID }) {
-                    PocketShortcutReview(shortcut: shortcut, category: category, accounts: ledger?.accounts ?? [], lazyMode: lazyMode,
+                    PocketShortcutReview(shortcut: shortcut, category: category, accounts: ledger?.accounts ?? [], lazyMode: lazyMode, ledger: ledger,
                                          onReconfirm: { reconfirmShortcut(id, accountID: $0) }, onRecord: { entryID, accountID in runShortcut(id, entryID: entryID, accountID: accountID) })
                         .presentationDragIndicator(.visible)
                 } else {
@@ -634,6 +647,11 @@ private struct PocketTransactionSheet: View {
     let accounts: [Stage1Account]
     let ledger: Stage1Ledger?
     @State private var saveError: String?
+    @State private var pendingBudgetEntry: PocketEntry?
+    @State private var budgetWarning = ""
+    private func commitEntry(_ next: PocketEntry) {
+        if let error = onSave(next) { saveError = error } else { dismiss() }
+    }
     let onSave: (PocketEntry) -> String?
 
     init(entry: PocketEntry?, editing: Bool, lazyMode: Bool, accounts: [Stage1Account], ledger: Stage1Ledger? = nil, onSave: @escaping (PocketEntry) -> String?) {
@@ -763,6 +781,10 @@ private struct PocketTransactionSheet: View {
                 }
             }
             .alert("Unable to save", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "") }
+            .confirmationDialog("Monthly budget exceeded", isPresented: Binding(get: { pendingBudgetEntry != nil }, set: { if !$0 { pendingBudgetEntry = nil } }), titleVisibility: .visible, presenting: pendingBudgetEntry) { next in
+                Button("Continue") { pendingBudgetEntry = nil; commitEntry(next) }
+                Button("Cancel", role: .cancel) { pendingBudgetEntry = nil }
+            } message: { _ in Text(budgetWarning) }
             .scrollDismissesKeyboard(.interactively)
             .background(PocketPalette.canvas)
             .navigationTitle(editing ? "Edit Transaction" : "New Transaction")
@@ -784,7 +806,13 @@ private struct PocketTransactionSheet: View {
                     guard kind == .transfer || selectedCategory != nil else { return }
                     let selected = kind == .transfer ? nil : selectedCategory
                     let next = PocketEntry(id: entry?.id ?? UUID(), title: label.isEmpty ? (kind == .transfer ? "Transfer" : (selected?.name ?? "Other")) : label, minorUnits: cents, kind: kind, account: account, target: kind == .transfer ? target : nil, category: selected.flatMap { PocketCategory(rawValue: $0.name) }, date: date, categoryID: selected?.id, categoryName: selected?.name, categoryIcon: selected?.icon)
-                    if let error = onSave(next) { saveError = error } else { dismiss() }
+                    do {
+                        let over = try ledger?.budgetExcess(for: Stage1Kind(rawValue: next.kind.rawValue) ?? .transfer, minor: Int64(next.minorUnits), date: next.date, replacing: editing ? next.id : nil) ?? 0
+                        if over > 0 {
+                            budgetWarning = "This expense exceeds the monthly budget by " + ringgit(Int(over)) + "."
+                            pendingBudgetEntry = next
+                        } else { commitEntry(next) }
+                    } catch { saveError = "Unable to calculate the monthly budget. No transaction was saved." }
                 } label: {
                     Text(lazyMode && !editing ? "Add " + kind.rawValue : "Save Transaction").frame(maxWidth: .infinity)
                 }
@@ -1063,6 +1091,7 @@ private struct PocketShortcutReview: View {
     let category: Stage1Category
     let accounts: [Stage1Account]
     let lazyMode: Bool
+    let ledger: Stage1Ledger?
     let onReconfirm: (UUID) -> String?
     let onRecord: (UUID, UUID?) -> String?
     @State private var choice: UUID?
@@ -1071,9 +1100,16 @@ private struct PocketShortcutReview: View {
     @State private var recording = false
     @State private var entryID = UUID()
     @State private var error: String?
+    @State private var showBudgetWarning = false
+    @State private var budgetWarning = ""
+    private func record() {
+        guard mayRecord else { return }
+        recording = true
+        if let problem = onRecord(entryID, choice) { error = problem; recording = false } else { dismiss() }
+    }
 
-    init(shortcut: Stage1Shortcut, category: Stage1Category, accounts: [Stage1Account], lazyMode: Bool, onReconfirm: @escaping (UUID) -> String?, onRecord: @escaping (UUID, UUID?) -> String?) {
-        self.shortcut = shortcut; self.category = category; self.accounts = accounts; self.lazyMode = lazyMode; self.onReconfirm = onReconfirm; self.onRecord = onRecord
+    init(shortcut: Stage1Shortcut, category: Stage1Category, accounts: [Stage1Account], lazyMode: Bool, ledger: Stage1Ledger?, onReconfirm: @escaping (UUID) -> String?, onRecord: @escaping (UUID, UUID?) -> String?) {
+        self.shortcut = shortcut; self.category = category; self.accounts = accounts; self.lazyMode = lazyMode; self.ledger = ledger; self.onReconfirm = onReconfirm; self.onRecord = onRecord
         self._pendingReconfirmation = State(initialValue: shortcut.requiresDetailedReconfirmation)
         self._confirmedID = State(initialValue: shortcut.detailedDefaultID)
         self._choice = State(initialValue: shortcut.useDefaultAccount && shortcut.requiresDetailedReconfirmation && accounts.contains(where: { $0.id == shortcut.detailedDefaultID && $0.type.lowercased() != "investment" }) ? shortcut.detailedDefaultID : nil)
@@ -1116,13 +1152,22 @@ private struct PocketShortcutReview: View {
                 }
                 Button("Record " + shortcut.kind.rawValue) {
                     guard mayRecord else { return }
-                    recording = true
-                    if let problem = onRecord(entryID, choice) { error = problem; recording = false } else { dismiss() }
+                    do {
+                        let over = try ledger?.budgetExcess(for: shortcut.kind, minor: shortcut.minor, date: .now) ?? 0
+                        if over > 0 {
+                            budgetWarning = "This expense exceeds the monthly budget by " + ringgit(Int(over)) + "."
+                            showBudgetWarning = true
+                        } else { record() }
+                    } catch { error = "Unable to calculate the monthly budget. No transaction was saved." }
                 }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).disabled(!mayRecord)
             }
             .navigationTitle("Review Shortcut")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) } }
+            .confirmationDialog("Monthly budget exceeded", isPresented: $showBudgetWarning, titleVisibility: .visible) {
+                Button("Continue") { record() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(budgetWarning) }
             .alert("Unable to record shortcut", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) { error = nil } } message: { Text(error ?? "") }
         }
     }
