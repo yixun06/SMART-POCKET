@@ -9,7 +9,7 @@ jobs:
   preview:
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel
-    timeout-minutes: ${{ (contains(github.event.head_commit.message, '[category-preflight]') || contains(github.event.head_commit.message, '[shortcut-preflight]') || contains(github.event.head_commit.message, '[budget-preflight]') || contains(github.event.head_commit.message, '[recurring-preflight]') || contains(github.event.head_commit.message, '[backup-preflight]') || contains(github.event.head_commit.message, '[flutter-import-preflight]')) && 45 || 90 }}
+    timeout-minutes: ${{ (contains(github.event.head_commit.message, '[category-preflight]') || contains(github.event.head_commit.message, '[shortcut-preflight]') || contains(github.event.head_commit.message, '[budget-preflight]') || contains(github.event.head_commit.message, '[recurring-preflight]') || contains(github.event.head_commit.message, '[backup-preflight]') || contains(github.event.head_commit.message, '[flutter-import-preflight]') || contains(github.event.head_commit.message, '[cloud-fixture-preflight]') || contains(github.event.head_commit.message, '[report-preflight]')) && 45 || 90 }}
     defaults:
       run:
         working-directory: native-ios
@@ -87,8 +87,31 @@ jobs:
           set -euo pipefail
           echo 'Synthetic schema 2 file exported to Files and imported through actual picker; full regression remains required.' >> "$GITHUB_STEP_SUMMARY"
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/PreviewUITests/testFlutterFilesMigrationShowsReconciledBalance test
+      - name: Focused isolated cloud fixture acceptance (not full regression)
+        if: contains(github.event.head_commit.message, '[cloud-fixture-preflight]')
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          echo 'Synthetic fixture only; real authentication and cloud remain unconfigured.' >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/PreviewUITests/testCloudFixtureOwnerIsolationAndRestore test
+      - name: Focused monthly PDF rendering and actual export
+        if: contains(github.event.head_commit.message, '[report-preflight]')
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/MonthlyReportPDFTests/testRenderedPDFContainsExactTotalsAndLastTransactionAcrossPages -only-testing:SmartPocketPreviewUITests/PreviewUITests/testMonthlyPDFReportExportsToFiles test
+      - name: Native file IO and remaining feature acceptance
+        if: contains(github.event.head_commit.message, '[final-features-preflight]')
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          echo 'Actual file URL and PDF renderer tests, plus synthetic cloud isolation and settings UI. System Files chooser remains a separate acceptance gate.' >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/NativeBackupDocumentTests -only-testing:SmartPocketPreviewUITests/MonthlyReportPDFTests -only-testing:SmartPocketPreviewUITests/PreviewUITests/testCloudFixtureOwnerIsolationAndRestore -only-testing:SmartPocketPreviewUITests/PreviewUITests/testLocalProfileNamePersistsAfterRelaunch -only-testing:SmartPocketPreviewUITests/PreviewUITests/testAccountFiltersAndAllocationGoals test
       - name: Capture native screens and run full regression
-        if: ${{ !contains(github.event.head_commit.message, '[category-preflight]') && !contains(github.event.head_commit.message, '[shortcut-preflight]') && !contains(github.event.head_commit.message, '[budget-preflight]') && !contains(github.event.head_commit.message, '[recurring-preflight]') && !contains(github.event.head_commit.message, '[backup-preflight]') && !contains(github.event.head_commit.message, '[flutter-import-preflight]') }}
+        if: ${{ !contains(github.event.head_commit.message, '[category-preflight]') && !contains(github.event.head_commit.message, '[shortcut-preflight]') && !contains(github.event.head_commit.message, '[budget-preflight]') && !contains(github.event.head_commit.message, '[recurring-preflight]') && !contains(github.event.head_commit.message, '[backup-preflight]') && !contains(github.event.head_commit.message, '[flutter-import-preflight]') && !contains(github.event.head_commit.message, '[cloud-fixture-preflight]') && !contains(github.event.head_commit.message, '[report-preflight]') && !contains(github.event.head_commit.message, '[final-features-preflight]') }}
         env:
           DEVICE: ${{ steps.sim.outputs.udid }}
         run: |

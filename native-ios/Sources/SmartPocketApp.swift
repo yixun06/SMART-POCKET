@@ -342,6 +342,27 @@ struct PocketTabs: View {
         } catch { return "The backup could not be restored. Your existing ledger was preserved." }
     }
 
+    private func makeMonthlyReport(_ month: Date) throws -> Stage1MonthlyReport {
+        guard storageError == nil, let ledger else { throw Stage1Error.corruptData }
+        return try ledger.monthlyReport(for: month)
+    }
+
+    private func saveProfileName(_ name: String) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        candidate.profileName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        do { try candidate.validatePreferences() } catch { return "Enter a display name of 1–100 characters." }
+        persist(candidate)
+        return storageError
+    }
+
+    private func saveAllocationGoal(_ goal: Stage1AllocationGoal) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do { try goal.validate() } catch { return "Targets must total exactly 100%." }
+        candidate.allocationGoal = goal
+        persist(candidate)
+        return storageError
+    }
+
     private var settingsScreen: some View {
         PocketSettingsScreen(
             onDarkMode: { isDark = $0 },
@@ -362,7 +383,9 @@ struct PocketTabs: View {
             onRecurringDelete: removeRecurring,
             onRecurringRun: runRecurring,
             onBackupSnapshot: nativeBackupSnapshot,
-            onBackupRestore: restoreNativeBackup
+            onBackupRestore: restoreNativeBackup,
+            profileName: ledger?.profileName ?? "Smart Pocket",
+            onProfileSave: saveProfileName
         )
     }
 
@@ -386,11 +409,11 @@ struct PocketTabs: View {
                 }
             } label: { tabLabel("Home", selection == .home ? "house.fill" : "house") }
             Tab(value: Destination.accounts) {
-                NavigationStack { PocketAccountsScreen(accounts: accountsBinding, lazyMode: lazyMode, onAdjust: adjustBalance, onInvestment: updateInvestment) }
+                NavigationStack { PocketAccountsScreen(accounts: accountsBinding, lazyMode: lazyMode, onAdjust: adjustBalance, onInvestment: updateInvestment, allocationGoal: ledger?.allocationGoal ?? .standard, onGoalSave: saveAllocationGoal) }
             } label: { tabLabel("Accounts", selection == .accounts ? "wallet.bifold.fill" : "wallet.bifold") }
             Tab("Add", systemImage: "plus", value: Destination.add) { Color.clear }
             Tab(value: Destination.stats) {
-                NavigationStack { PocketStatsScreen(entries: statsEntries, investmentEntries: (ledger?.entries ?? []).filter { $0.kind == .investment }, monthlyBudgets: ledger?.monthlyBudgets ?? [:], onBudget: saveBudget, onBack: { selection = .home }) }
+                NavigationStack { PocketStatsScreen(entries: statsEntries, investmentEntries: (ledger?.entries ?? []).filter { $0.kind == .investment }, monthlyBudgets: ledger?.monthlyBudgets ?? [:], onBudget: saveBudget, onReport: makeMonthlyReport, onBack: { selection = .home }) }
             } label: { tabLabel("Stats", selection == .stats ? "chart.pie.fill" : "chart.pie") }
             Tab(value: Destination.settings) {
                 NavigationStack { settingsScreen }

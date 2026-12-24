@@ -115,6 +115,37 @@ enum Stage1Error: Error, Equatable {
     case invalidRecurringPlan
 }
 
+// Local presentation preferences are part of the same durable snapshot as
+// the ledger. Percentages use hundredths of one percent, never money units.
+struct Stage1AllocationGoal: Codable, Equatable {
+    var enabled: Bool
+    var targetHundredths: [Int]
+    var toleranceHundredths: Int
+    static let standard = Self(enabled: true, targetHundredths: [4000, 3000, 3000], toleranceHundredths: 100)
+    var percentages: [Double] { targetHundredths.map { Double($0) / 100 } }
+    var tolerance: Double { Double(toleranceHundredths) / 100 }
+
+    static func hundredths(_ value: Double) throws -> Int {
+        guard value.isFinite, (0...100).contains(value) else { throw Stage1Error.corruptData }
+        let scaled = value * 100
+        guard abs(scaled - scaled.rounded()) < 0.000001 else { throw Stage1Error.corruptData }
+        return Int(scaled.rounded())
+    }
+
+    func validate() throws {
+        guard targetHundredths.count == 3,
+              targetHundredths.allSatisfy({ (0...10000).contains($0) }),
+              targetHundredths.reduce(0, +) == 10000,
+              (0...10000).contains(toleranceHundredths) else { throw Stage1Error.corruptData }
+    }
+
+    static func make(enabled: Bool, percentages: [Double], tolerance: Double) throws -> Self {
+        let result = Self(enabled: enabled, targetHundredths: try percentages.map(hundredths), toleranceHundredths: try hundredths(tolerance))
+        try result.validate()
+        return result
+    }
+}
+
 struct Stage1Ledger: Codable, Equatable {
     var accounts: [Stage1Account]
     var entries: [Stage1Entry]
@@ -131,6 +162,19 @@ struct Stage1Ledger: Codable, Equatable {
     var recurringReceipts: [Stage1RecurringReceipt]? = nil
     // Original source and identity map, retained for audited local migration.
     var flutterMigrationArchive: Stage1FlutterMigrationArchive? = nil
+
+    // Optional fields preserve decoding of older native V8 files.
+    var profileName: String? = nil
+    var allocationGoal: Stage1AllocationGoal? = nil
+
+    func validatePreferences() throws {
+        if let name = profileName {
+            guard !name.isEmpty, name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+                  name.count <= 100 else { throw Stage1Error.corruptData }
+        }
+        try allocationGoal?.validate()
+    }
+
 
     static func recurringDay(_ date: Date, calendar: Calendar = Calendar(identifier: .gregorian)) -> String {
         let c = calendar.dateComponents([.year, .month, .day], from: date)
@@ -834,7 +878,7 @@ struct Stage1Store {
     func load() throws -> Stage1Ledger {
         if defaults.object(forKey: Self.key) != nil {
             guard let data = defaults.data(forKey: Self.key) else { throw Stage1Error.corruptData }
-            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil, (try? state.validatePreferences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2DKey) != nil {
@@ -842,38 +886,38 @@ struct Stage1Store {
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
                   (try? state.balances()) != nil, (try? state.validateCategories()) != nil,
                   (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil,
-                  (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.validateRecurrences()) != nil, (try? state.validatePreferences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2C2Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2C2Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
                   (try? state.balances()) != nil, (try? state.validateCategories()) != nil,
-                  (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil, (try? state.validatePreferences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2C1Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2C1Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil, (try? state.validatePreferences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2BKey) != nil {
             guard let data = defaults.data(forKey: Self.stage2BKey),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil, (try? state.validatePreferences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil, (try? state.validatePreferences()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage1Key) != nil {
             guard let data = defaults.data(forKey: Self.stage1Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil, (try? state.validateBudgets()) != nil, (try? state.validateRecurrences()) != nil, (try? state.validatePreferences()) != nil else { throw Stage1Error.corruptData }
             try save(state)
             return state
         }
@@ -915,13 +959,14 @@ struct Stage1Store {
         try state.validateShortcuts()
         try state.validateBudgets()
         try state.validateRecurrences()
+        try state.validatePreferences()
         if defaults.object(forKey: Self.key) == nil, (defaults.object(forKey: Self.stage2DKey) != nil || defaults.object(forKey: Self.stage2C2Key) != nil || defaults.object(forKey: Self.stage2C1Key) != nil || defaults.object(forKey: Self.stage2BKey) != nil) {
             _ = try load()
         }
         if defaults.object(forKey: Self.key) != nil {
             guard let existing = defaults.data(forKey: Self.key),
                   let decoded = try? JSONDecoder().decode(Stage1Ledger.self, from: existing),
-                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil, (try? decoded.validateShortcuts()) != nil, (try? decoded.validateBudgets()) != nil, (try? decoded.validateRecurrences()) != nil else { throw Stage1Error.corruptData }
+                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil, (try? decoded.validateShortcuts()) != nil, (try? decoded.validateBudgets()) != nil, (try? decoded.validateRecurrences()) != nil, (try? decoded.validatePreferences()) != nil else { throw Stage1Error.corruptData }
         }
         let data = try JSONEncoder().encode(state)
         defaults.set(data, forKey: Self.key)
@@ -963,6 +1008,7 @@ struct Stage1NativeBackup: Codable, Equatable {
         try ledger.validateShortcuts()
         try ledger.validateBudgets()
         try ledger.validateRecurrences()
+        try ledger.validatePreferences()
         _ = try ledger.balances()
         return self
     }
@@ -1154,6 +1200,36 @@ struct Stage1FlutterMigration {
         var ledger = Stage1Ledger(accounts: [], entries: [])
         ledger.lazyMode = mode == "lazy"
         ledger.allowSavingsFallback = settings["lazy_allow_savings_fallback"] as? Bool ?? false
+
+        // Flutter schema-v2 exports settings/onboarding, not the Firebase
+        // account display name. Restore allocation settings when present.
+        if let rawGoal = settings["allocation_goal"] {
+            guard let goal = rawGoal as? [String: Any] else { throw Stage1FlutterMigrationError.invalid("allocation_goal") }
+            let enabled: Bool
+            if let raw = goal["enabled"] {
+                guard let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
+                    throw Stage1FlutterMigrationError.invalid("allocation_goal.enabled")
+                }
+                enabled = n.boolValue
+            } else { enabled = true }
+            func percent(_ raw: Any?, defaultValue: Double) throws -> Double {
+                guard let raw else { return defaultValue }
+                guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else {
+                    throw Stage1FlutterMigrationError.invalid("allocation_goal percentage")
+                }
+                return n.doubleValue
+            }
+            let targets: [String: Any]
+            if let raw = goal["targets"] {
+                guard let map = raw as? [String: Any] else { throw Stage1FlutterMigrationError.invalid("allocation_goal.targets") }
+                targets = map
+            } else { targets = [:] }
+            ledger.allocationGoal = try Stage1AllocationGoal.make(enabled: enabled, percentages: [
+                percent(targets["daily_use"], defaultValue: 40), percent(targets["savings"], defaultValue: 30),
+                percent(targets["investment"], defaultValue: 30)
+            ], tolerance: percent(goal["tolerance"], defaultValue: 1))
+        }
+
 
         var current: [UUID: Int64] = [:]
         for row in docs["accounts"] ?? [] {
@@ -1380,5 +1456,142 @@ struct Stage1FlutterMigration {
         let migrated = Stage1NativeBackup(ledger: ledger, exportedAt: try date(root["exported_at"], "exported_at"))
         _ = try migrated.encoded() // native output must also fit its documented size cap
         return try migrated.validated()
+    }
+}
+
+// Isolated service contract, not a production authentication implementation.
+// The UI and an eventual Firebase emulator adapter must use an authenticated,
+// owner-scoped session; no real credentials or tokens are bundled.
+struct Stage1CloudSession: Equatable {
+    let ownerID: String
+    let sessionID: UUID
+}
+struct Stage1CloudBackupRecord: Codable, Equatable {
+    let ownerID: String
+    let operationID: UUID
+    let version: Int
+    let backup: Stage1NativeBackup
+}
+enum Stage1CloudBackupError: Error, Equatable {
+    case invalidSession, ownerMismatch, conflict, operationMismatch, offline, missing
+}
+protocol Stage1CloudBackupService {
+    mutating func upload(_ backup: Stage1NativeBackup, session: Stage1CloudSession, operationID: UUID, expectedVersion: Int?) throws -> Stage1CloudBackupRecord
+    func latest(session: Stage1CloudSession) throws -> Stage1CloudBackupRecord
+    mutating func revoke(session: Stage1CloudSession)
+}
+
+// Only a deterministic synthetic fixture for the unsigned preview and tests.
+// Session creation below is deliberately named as such; do not use this as a
+// replacement for authentication or expose an arbitrary owner selector in a real app.
+struct Stage1FixtureCloudBackupService: Stage1CloudBackupService {
+    private var sessions: [UUID: String] = [:]
+    private var records: [String: [Stage1CloudBackupRecord]] = [:]
+    private let allowedOwners = Set(["fixture-a", "fixture-b"])
+    var online = true
+
+    mutating func openFixtureSession(ownerID: String) throws -> Stage1CloudSession {
+        guard allowedOwners.contains(ownerID) else { throw Stage1CloudBackupError.invalidSession }
+        let session = Stage1CloudSession(ownerID: ownerID, sessionID: UUID())
+        sessions[session.sessionID] = session.ownerID
+        return session
+    }
+    private func authorize(_ session: Stage1CloudSession) throws {
+        guard let owner = sessions[session.sessionID] else { throw Stage1CloudBackupError.invalidSession }
+        guard owner == session.ownerID else { throw Stage1CloudBackupError.ownerMismatch }
+        guard online else { throw Stage1CloudBackupError.offline }
+    }
+    mutating func revoke(session: Stage1CloudSession) {
+        if sessions[session.sessionID] == session.ownerID { sessions.removeValue(forKey: session.sessionID) }
+    }
+    func latest(session: Stage1CloudSession) throws -> Stage1CloudBackupRecord {
+        try authorize(session)
+        guard let record = records[session.ownerID]?.last else { throw Stage1CloudBackupError.missing }
+        return record
+    }
+    mutating func upload(_ backup: Stage1NativeBackup, session: Stage1CloudSession, operationID: UUID, expectedVersion: Int?) throws -> Stage1CloudBackupRecord {
+        try authorize(session)
+        let checked = try backup.validated()
+        _ = try checked.encoded()
+        let history = records[session.ownerID] ?? []
+        // A lost response can be retried with the same operation ID and
+        // exact snapshot. It must not write a second version.
+        if let original = history.first(where: { $0.operationID == operationID }) {
+            guard original.backup == checked else { throw Stage1CloudBackupError.operationMismatch }
+            return original
+        }
+        let previous = history.last?.version
+        guard previous == expectedVersion else { throw Stage1CloudBackupError.conflict }
+        let (next, overflow) = (previous ?? 0).addingReportingOverflow(1)
+        guard !overflow else { throw Stage1CloudBackupError.conflict }
+        let record = Stage1CloudBackupRecord(ownerID: session.ownerID, operationID: operationID, version: next, backup: checked)
+        records[session.ownerID, default: []].append(record)
+        return record
+    }
+}
+
+// Monthly report model. All financial sums use exact integer cents;
+// investment P/L and corrections do not change ordinary cashflow totals.
+struct Stage1ReportAccount: Equatable {
+    let name: String
+    let type: String
+    let balance: Int64
+}
+struct Stage1MonthlyReport: Equatable {
+    let monthKey: String
+    let income: Int64
+    let expense: Int64
+    let net: Int64
+    let budget: Int64
+    let totalAssets: Int64
+    let investmentChange: Int64
+    let accounts: [Stage1ReportAccount]
+    let topTransactions: [Stage1Entry]
+    var savingsRate: Double? { income > 0 ? Double(net) / Double(income) * 100 : nil }
+    var expenseIncomeRatio: Double? { income > 0 ? Double(expense) / Double(income) * 100 : nil }
+    var budgetUsed: Double? { budget > 0 ? Double(expense) / Double(budget) * 100 : nil }
+    var insight: String {
+        if income == 0 && expense > 0 { return "No income recorded, but expenses exist." }
+        if budget > 0 && expense > budget { return "Spending exceeded the monthly budget." }
+        if net < 0 { return "Net cash flow is negative this month." }
+        if let savingsRate, savingsRate >= 20 { return "Healthy savings rate this month." }
+        return "Financial performance is stable."
+    }
+}
+
+extension Stage1Ledger {
+    func monthlyReport(for month: Date) throws -> Stage1MonthlyReport {
+        func add(_ lhs: Int64, _ rhs: Int64) throws -> Int64 {
+            let (value, overflow) = lhs.addingReportingOverflow(rhs)
+            guard !overflow else { throw Stage1Error.overflow }
+            return value
+        }
+        let balances = try balances()
+        let key = Self.budgetMonth(month)
+        let selected = entries.filter { Self.budgetMonth($0.date) == key }
+        var income: Int64 = 0, expense: Int64 = 0, pnl: Int64 = 0
+        for entry in selected {
+            switch entry.kind {
+            case .income: income = try add(income, entry.minor)
+            case .expense: expense = try add(expense, entry.minor)
+            case .investment: pnl = try add(pnl, entry.minor)
+            case .transfer, .adjustment: break
+            }
+        }
+        let net = try add(income, -expense)
+        var total: Int64 = 0, rows: [Stage1ReportAccount] = []
+        for account in accounts {
+            guard let value = balances[account.id] else { throw Stage1Error.corruptData }
+            total = try add(total, value)
+            rows.append(.init(name: account.name, type: account.type, balance: value))
+        }
+        let ordered = selected.sorted {
+            if $0.minor.magnitude != $1.minor.magnitude { return $0.minor.magnitude > $1.minor.magnitude }
+            if $0.date != $1.date { return $0.date > $1.date }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+        return Stage1MonthlyReport(monthKey: key, income: income, expense: expense, net: net,
+            budget: budgetMinor(for: month), totalAssets: total, investmentChange: pnl,
+            accounts: rows, topTransactions: Array(ordered.prefix(20)))
     }
 }

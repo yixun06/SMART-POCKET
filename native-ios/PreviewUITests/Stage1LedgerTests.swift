@@ -1,6 +1,70 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testMonthlyReportUsesExactSelectedMonthAndExcludesNonCashflow() throws {
+        let a = UUID(), b = UUID()
+        let date = try XCTUnwrap(Stage1Ledger.recurringDate("2026-12-24"))
+        let prev = try XCTUnwrap(Stage1Ledger.recurringDate("2026-11-24"))
+        var ledger = Stage1Ledger(accounts: [
+            .init(id: a, name: "Cash", liquid: true, openingMinor: 10000),
+            .init(id: b, name: "Investment", liquid: false, openingMinor: 20000, type: "Investment")], entries: [
+                .init(id: UUID(), title: "Income", minor: 2000, kind: .income, accountID: a, targetID: nil, category: "Salary", date: date),
+                .init(id: UUID(), title: "Expense", minor: 350, kind: .expense, accountID: a, targetID: nil, category: "Food", date: date),
+                .init(id: UUID(), title: "Transfer", minor: 1000, kind: .transfer, accountID: a, targetID: b, category: nil, date: date),
+                .init(id: UUID(), title: "Correction", minor: -100, kind: .adjustment, accountID: a, targetID: nil, category: nil, date: date),
+                .init(id: UUID(), title: "Market loss", minor: -500, kind: .investment, accountID: b, targetID: nil, category: nil, date: date),
+                .init(id: UUID(), title: "Prior month", minor: 200, kind: .expense, accountID: a, targetID: nil, category: "Food", date: prev)
+            ])
+        try ledger.initializeBudgets()
+        try ledger.setBudget(300, month: date)
+        let report = try ledger.monthlyReport(for: date)
+        XCTAssertEqual(report.monthKey, "2026-12")
+        XCTAssertEqual(report.income, 2000); XCTAssertEqual(report.expense, 350)
+        XCTAssertEqual(report.net, 1650); XCTAssertEqual(report.budget, 300)
+        XCTAssertEqual(report.investmentChange, -500)
+        XCTAssertEqual(report.totalAssets, 30850)
+        XCTAssertEqual(report.topTransactions.count, 5)
+        XCTAssertTrue(report.insight.contains("exceeded"))
+        XCTAssertEqual(try ledger.monthlyReport(for: prev).expense, 200)
+        XCTAssertEqual(try ledger.monthlyReport(for: prev).budget, 0)
+    }
+
+
+    func testIsolatedFixtureCloudBackupOwnerIsolationRetryConflictAndRevocation() throws {
+        let id = UUID()
+        var ledger = Stage1Ledger(accounts: [.init(id: id, name: "Synthetic cash", liquid: true, openingMinor: 1000)], entries: [])
+        try ledger.initializeCategories(); try ledger.initializeShortcuts()
+        try ledger.initializeBudgets(); try ledger.initializeRecurrences()
+        let backup = Stage1NativeBackup(ledger: ledger)
+        var service = Stage1FixtureCloudBackupService()
+        let a = try service.openFixtureSession(ownerID: "fixture-a")
+        let b = try service.openFixtureSession(ownerID: "fixture-b")
+        let op = UUID()
+        let first = try service.upload(backup, session: a, operationID: op, expectedVersion: nil)
+        XCTAssertEqual(first.version, 1)
+        XCTAssertEqual(try service.upload(backup, session: a, operationID: op, expectedVersion: nil), first)
+        XCTAssertEqual(try service.latest(session: a), first)
+        XCTAssertThrowsError(try service.latest(session: b)) { XCTAssertEqual($0 as? Stage1CloudBackupError, .missing) }
+        let forged = Stage1CloudSession(ownerID: "fixture-a", sessionID: b.sessionID)
+        XCTAssertThrowsError(try service.latest(session: forged)) { XCTAssertEqual($0 as? Stage1CloudBackupError, .ownerMismatch) }
+        var edited = backup
+        edited.ledger.accounts[0].openingMinor = 500
+        XCTAssertThrowsError(try service.upload(edited, session: a, operationID: op, expectedVersion: 1))
+        XCTAssertThrowsError(try service.upload(edited, session: a, operationID: UUID(), expectedVersion: nil))
+        service.online = false
+        XCTAssertThrowsError(try service.upload(edited, session: a, operationID: UUID(), expectedVersion: 1))
+        service.online = true
+        XCTAssertEqual(try service.latest(session: a), first)
+        let saved = try service.upload(edited, session: a, operationID: UUID(), expectedVersion: 1)
+        XCTAssertEqual(saved.version, 2)
+        XCTAssertEqual(try saved.backup.ledger.balances()[id], 500)
+        service.revoke(session: a)
+        XCTAssertThrowsError(try service.latest(session: a)) { XCTAssertEqual($0 as? Stage1CloudBackupError, .invalidSession) }
+        XCTAssertThrowsError(try service.openFixtureSession(ownerID: "actual-user"))
+        XCTAssertThrowsError(try service.latest(session: b))
+    }
+
+
 
     func testFlutterMigrationClassifiesInvestmentOnceAndPausesImportedRecurring() throws {
         let stamp: [String: Any] = ["__ts": 1798070400000]
@@ -82,7 +146,9 @@ final class Stage1LedgerTests: XCTestCase {
         collections["budgets"] = [row("2026-12", ["month": "2026-12", "amount": 200])]
         collections["shortcuts"] = [row("coffee", ["type": "expense", "label": "Coffee", "amount": 3.50, "category_id": "food", "use_default_account": false])]
         let source: [String: Any] = ["schema_version": 2, "exported_at": "2026-12-24T12:00:00Z",
-            "uid": "synthetic-test", "user": ["settings": ["app_mode": "lazy", "lazy_allow_savings_fallback": true]],
+            "uid": "synthetic-test", "user": ["settings": ["app_mode": "lazy", "lazy_allow_savings_fallback": true,
+                "allocation_goal": ["enabled": false, "tolerance": 1.25,
+                    "targets": ["daily_use": 20, "savings": 40, "investment": 40]]]],
             "collections": collections]
         let bytes = try JSONSerialization.data(withJSONObject: source, options: [.sortedKeys])
         let migrated = try Stage1FlutterMigration.prepare(bytes)
@@ -95,6 +161,9 @@ final class Stage1LedgerTests: XCTestCase {
         XCTAssertEqual(migrated.ledger.accounts.first(where: { $0.id == saving })?.openingMinor, 3000)
         XCTAssertEqual(try migrated.ledger.balances(), [cash: 1950, saving: 3750])
         XCTAssertEqual(migrated.ledger.monthlyBudgets?["2026-12"], 20000)
+        XCTAssertEqual(migrated.ledger.allocationGoal, try Stage1AllocationGoal.make(enabled: false, percentages: [20, 40, 40], tolerance: 1.25))
+        XCTAssertNil(migrated.ledger.profileName) // original v2 does not export auth display name
+
         XCTAssertEqual(migrated.ledger.shortcuts?.first?.minor, 350)
         XCTAssertEqual(try Stage1NativeBackup.decode(migrated.encoded()), migrated)
 
@@ -110,6 +179,32 @@ final class Stage1LedgerTests: XCTestCase {
         XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad)))
     }
 
+
+    func testAllocationAndLocalProfilePersistWithoutChangingBalanceAndRoundTripBackup() throws {
+        let suite = "Preferences." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Stage1Store(defaults: defaults)
+        var state = Stage1Ledger(accounts: [
+            .init(id: UUID(), name: "Cash", liquid: true, openingMinor: 5000)], entries: [])
+        try state.initializeCategories(); try state.initializeShortcuts()
+        try state.initializeBudgets(); try state.initializeRecurrences()
+        let oldBytes = try JSONEncoder().encode(state)
+        XCTAssertNil(try JSONDecoder().decode(Stage1Ledger.self, from: oldBytes).allocationGoal)
+        let initial = try state.balances()
+        state.profileName = "Fixture Profile"
+        state.allocationGoal = try .make(enabled: false, percentages: [20, 40, 40], tolerance: 1.25)
+        try store.save(state)
+        XCTAssertEqual(try store.load(), state)
+        XCTAssertEqual(try store.load().balances(), initial)
+        let backup = Stage1NativeBackup(ledger: state)
+        XCTAssertEqual(try Stage1NativeBackup.decode(backup.encoded()), backup)
+        XCTAssertThrowsError(try Stage1AllocationGoal.make(enabled: true, percentages: [99, 40, 40], tolerance: 1))
+        var invalid = state
+        invalid.allocationGoal?.targetHundredths = [10000, 10000, 0]
+        XCTAssertThrowsError(try store.save(invalid))
+        XCTAssertEqual(try store.load(), state)
+    }
 
     func testNativeBackupRoundTripAndRestoreRecoveryBytes() throws {
         let suite = "NativeBackup." + UUID().uuidString

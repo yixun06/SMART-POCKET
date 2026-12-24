@@ -3,6 +3,76 @@ import XCTest
 final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
+    @MainActor
+    func testMonthlyPDFReportExportsToFiles() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-stage1-test-suite", "Stage2I." + UUID().uuidString]
+        app.launch()
+        let stats = app.tabBars.buttons["Stats"]
+        XCTAssertTrue(stats.waitForExistence(timeout: 20))
+        stats.tap()
+        let export = app.buttons["report.export"]
+        for _ in 0..<10 where !export.isHittable { app.swipeUp() }
+        XCTAssertTrue(export.isHittable)
+        export.tap()
+        try saveJSONToLocalFiles(in: app)
+        let notice = app.staticTexts["report.notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 30))
+        XCTAssertEqual(notice.label, "PDF report exported.")
+        capture("53-monthly-pdf-exported")
+    }
+
+    @MainActor
+    func testCloudFixtureOwnerIsolationAndRestore() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-stage1-test-suite", "Stage2H." + UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 20))
+        app.tabBars.buttons["Settings"].tap()
+        let row = app.buttons["settings.Cloud Backup Sandbox"]
+        for _ in 0..<8 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+        let a = app.buttons["Fixture A"], b = app.buttons["Fixture B"]
+        XCTAssertTrue(a.waitForExistence(timeout: 15))
+        let balance = app.staticTexts["cloud.balance"], msg = app.staticTexts["cloud.message"]
+        func tap(_ title: String) {
+            let button = app.buttons[title]
+            for _ in 0..<4 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable); button.tap()
+        }
+        a.tap()
+        XCTAssertTrue(balance.waitForExistence(timeout: 10))
+        XCTAssertEqual(balance.label, "RM 125.00")
+        tap("Save fixture backup")
+        XCTAssertEqual(msg.label, "Fixture backup saved: v1")
+        tap("Record fixture RM5 expense")
+        XCTAssertEqual(balance.label, "RM 120.00")
+        for _ in 0..<4 where !b.isHittable { app.swipeDown() }
+        b.tap()
+        XCTAssertEqual(balance.label, "RM 34.00")
+        tap("Review latest fixture backup")
+        XCTAssertEqual(msg.label, "No backup for this fixture.")
+        capture("48-fixture-owner-isolation")
+        for _ in 0..<4 where !a.isHittable { app.swipeDown() }
+        a.tap()
+        XCTAssertEqual(balance.label, "RM 120.00")
+        tap("Review latest fixture backup")
+        XCTAssertEqual(msg.label, "Fixture backup ready: v1")
+        tap("Restore fixture backup")
+        let alert = app.alerts["Restore synthetic backup?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons["Restore"].tap()
+        XCTAssertEqual(balance.label, "RM 125.00")
+        XCTAssertEqual(msg.label, "Fixture backup restored.")
+        capture("49-fixture-restore")
+        tap("End fixture session")
+        XCTAssertFalse(balance.exists)
+        XCTAssertEqual(msg.label, "No fixture session.")
+    }
+
     // Save panel can reopen at Browse/Locations rather than a directory.
     // Explicitly choose the local device before asking for the system Save action.
     @MainActor
@@ -746,7 +816,7 @@ final class PreviewUITests: XCTestCase {
         app.buttons["Balanced"].tap()
         let daily = app.textFields["Daily Use percentage"]
         XCTAssertTrue(daily.waitForExistence(timeout: 5))
-        XCTAssertEqual(daily.value as? String, "30")
+        XCTAssertEqual(daily.value as? String, "20")
         if !daily.isHittable { app.scrollViews.firstMatch.swipeUp() }
         daily.tap()
         daily.press(forDuration: 1)
@@ -759,7 +829,7 @@ final class PreviewUITests: XCTestCase {
         app.toolbars.buttons["Done"].tap()
         let total = app.staticTexts["allocation.total"]
         XCTAssertTrue(total.waitForExistence(timeout: 5))
-        let updatedTotal = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Total: 169.0%"), object: total)
+        let updatedTotal = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Total: 179.0%"), object: total)
         XCTAssertEqual(XCTWaiter.wait(for: [updatedTotal], timeout: 5), .completed)
         let invalidSave = app.buttons["Save Goals"]
         if !invalidSave.isHittable { app.scrollViews.firstMatch.swipeUp() }
@@ -769,15 +839,48 @@ final class PreviewUITests: XCTestCase {
         app.navigationBars["Asset Allocation Goals"].buttons["Close"].tap()
         goals.tap()
         XCTAssertTrue(app.navigationBars["Asset Allocation Goals"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.textFields["Daily Use percentage"].value as? String, "10")
+        XCTAssertEqual(app.textFields["Daily Use percentage"].value as? String, "40")
         app.buttons["Balanced"].tap()
         let save = app.buttons["Save Goals"]
         if !save.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(save.isEnabled)
         save.tap()
         XCTAssertTrue(goals.waitForExistence(timeout: 5))
+        app.terminate(); app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Accounts"].tap()
+        XCTAssertTrue(goals.waitForExistence(timeout: 15))
         goals.tap()
-        XCTAssertEqual(app.textFields["Daily Use percentage"].value as? String, "30")
+        XCTAssertTrue(app.textFields["Daily Use percentage"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.textFields["Daily Use percentage"].value as? String, "20")
+    }
+
+    @MainActor
+    func testLocalProfileNamePersistsAfterRelaunch() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-stage1-test-suite", "Stage2J.Profile." + UUID().uuidString]
+        app.launch()
+        let settings = app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 20))
+        settings.tap()
+        app.buttons["settings.profile"].tap()
+        let name = app.textFields["Display Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 15))
+        name.tap()
+        name.press(forDuration: 1)
+        let select = app.menuItems["Select All"]
+        XCTAssertTrue(select.waitForExistence(timeout: 10))
+        select.tap()
+        name.typeText("Fixture Profile")
+        app.toolbars.buttons["Done"].tap()
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Fixture Profile"].waitForExistence(timeout: 15))
+        app.terminate(); app.launch()
+        XCTAssertTrue(settings.waitForExistence(timeout: 20))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["Fixture Profile"].waitForExistence(timeout: 15))
+        capture("52-profile-relaunched")
     }
 
     @MainActor

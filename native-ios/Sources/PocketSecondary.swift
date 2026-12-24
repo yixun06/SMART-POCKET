@@ -133,15 +133,21 @@ struct PocketAccountsScreen: View {
     var onInvestment: ((UUID, Int64, String, Date) -> String?)?
     @State private var local = PocketSecondaryAccount.sample
     @State private var sheet: Route?
-    @State private var goals: [Double] = [10, 20, 70]
-    @State private var goalEnabled = true
+    var allocationGoal: Stage1AllocationGoal?
+    var onGoalSave: ((Stage1AllocationGoal) -> String?)?
+    @State private var localGoal = Stage1AllocationGoal.standard
+    private var goal: Stage1AllocationGoal { allocationGoal ?? localGoal }
+    private var goals: [Double] { goal.percentages }
+    private var goalEnabled: Bool { goal.enabled }
 
-    init(accounts: Binding<[PocketSecondaryAccount]>? = nil, currency: String = "RM", lazyMode: Bool = false, onAdjust: ((UUID, Int64, String, Date) -> String?)? = nil, onInvestment: ((UUID, Int64, String, Date) -> String?)? = nil) {
+    init(accounts: Binding<[PocketSecondaryAccount]>? = nil, currency: String = "RM", lazyMode: Bool = false, onAdjust: ((UUID, Int64, String, Date) -> String?)? = nil, onInvestment: ((UUID, Int64, String, Date) -> String?)? = nil, allocationGoal: Stage1AllocationGoal? = nil, onGoalSave: ((Stage1AllocationGoal) -> String?)? = nil) {
         external = accounts
         self.currency = currency
         self.lazyMode = lazyMode
         self.onAdjust = onAdjust
         self.onInvestment = onInvestment
+        self.allocationGoal = allocationGoal
+        self.onGoalSave = onGoalSave
     }
 
     private var accounts: Binding<[PocketSecondaryAccount]> { external ?? $local }
@@ -239,7 +245,10 @@ struct PocketAccountsScreen: View {
                     }
                 }
             case .goals:
-                SecondaryGoalsEditor(goals: $goals, enabled: $goalEnabled, shares: SecondaryPalette.buckets.map { share($0) })
+                SecondaryGoalsEditor(goal: goal, shares: SecondaryPalette.buckets.map { share($0) }, onSave: { updated in
+                    if let onGoalSave { return onGoalSave(updated) }
+                    localGoal = updated; return nil
+                })
             case .bucket(let bucket):
                 SecondarySheet(title: bucket) {
                     ScrollView {
@@ -309,7 +318,7 @@ struct PocketAccountsScreen: View {
                 }
             }
             if goalEnabled && total > 0 {
-                let differences = Array(SecondaryPalette.buckets.enumerated()).filter { abs(share($0.element) * 100 - goals[$0.offset]) >= 4 }
+                let differences = Array(SecondaryPalette.buckets.enumerated()).filter { abs(share($0.element) * 100 - goals[$0.offset]) > goal.tolerance }
                 if !differences.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Allocation deviation").font(.caption.bold())
@@ -554,13 +563,17 @@ private struct SecondaryAdjustmentForm: View {
 
 private struct SecondaryGoalsEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @Binding var goals: [Double]
-    @Binding var enabled: Bool
+    let goal: Stage1AllocationGoal
     var shares: [Double]
-    @State private var draft: [Double] = [10, 20, 70]
+    let onSave: (Stage1AllocationGoal) -> String?
+    @State private var draft: [Double] = [40, 30, 30]
     @State private var active = true
-    private let presets = [("Conservative", [20.0, 60.0, 20.0]), ("Balanced", [30.0, 40.0, 30.0]), ("Aggressive", [10.0, 20.0, 70.0])]
+    @State private var error: String?
+    private let presets = [("Conservative", [20.0, 60.0, 20.0]), ("Balanced", [20.0, 40.0, 40.0]), ("Aggressive", [10.0, 20.0, 70.0])]
     private var total: Double { draft.reduce(0, +) }
+    private var candidate: Stage1AllocationGoal? {
+        try? Stage1AllocationGoal.make(enabled: active, percentages: draft, tolerance: goal.tolerance)
+    }
 
     var body: some View {
         SecondarySheet(title: "Asset Allocation Goals") {
@@ -602,7 +615,7 @@ private struct SecondaryGoalsEditor: View {
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                     Text("Total: " + total.formatted(.number.precision(.fractionLength(1))) + "%")
                         .font(.subheadline.bold())
-                        .foregroundStyle(abs(total - 100) < 0.01 ? SecondaryPalette.green : .red)
+                        .foregroundStyle(candidate != nil ? SecondaryPalette.green : .red)
                         .accessibilityIdentifier("allocation.total")
                     Text("Must total exactly 100%").font(.caption).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 9) {
@@ -616,16 +629,31 @@ private struct SecondaryGoalsEditor: View {
                             ProgressView(value: min(1, max(0, shares[index]))).tint(SecondaryPalette.indigo)
                         }
                     }.pocketSecondaryCard()
+                    if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                     Button("Save Goals") {
-                        goals = draft
-                        enabled = active
-                        dismiss()
+                        guard let candidate else { return }
+                        if let problem = onSave(candidate) { error = problem } else { dismiss() }
                     }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
-                        .disabled(abs(total - 100) >= 0.01 || draft.contains { !(0...100).contains($0) })
+                        .disabled(candidate == nil)
                 }.padding(20)
             }
-            .onAppear { draft = goals; active = enabled }
+            .onAppear { draft = goal.percentages; active = goal.enabled }
         }
+    }
+}
+
+
+
+private struct SecondaryReportDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.pdf] }
+    var data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents else { throw Stage1Error.corruptData }
+        data = bytes
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }
 
@@ -636,6 +664,11 @@ struct PocketStatsScreen: View {
     var currency = "RM"
     var monthlyBudgets: [String: Int64] = [:]
     var onBudget: ((Date, Int64) -> String?)? = nil
+    var onReport: ((Date) throws -> Stage1MonthlyReport)? = nil
+    @State private var reportDocument: SecondaryReportDocument?
+    @State private var showReportExporter = false
+    @State private var reportFilename = "Smart-Pocket-Report"
+    @State private var reportNotice: String?
     private var budget: Double { Double(monthlyBudgets[Stage1Ledger.budgetMonth(month)] ?? 0) / 100 }
     @State private var budgetDraft = ""
     @State private var showBudgetEditor = false
@@ -681,13 +714,19 @@ struct PocketStatsScreen: View {
                 spendingCard
                 calendarCard
                 investmentCard
-                Label("Export PDF Report", systemImage: "arrow.down.doc")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .pocketSecondaryCard()
-                    .accessibilityHint("PDF export is unavailable in this preview")
+                reportButton
+                if let reportNotice {
+                    Text(reportNotice).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("report.notice")
+                }
             }.padding(.horizontal, 18).padding(.top, 8).padding(.bottom, 24)
+        }
+        .fileExporter(isPresented: $showReportExporter, document: reportDocument, contentType: .pdf, defaultFilename: reportFilename) { result in
+            switch result {
+            case .success: reportNotice = "PDF report exported."
+            case .failure: reportNotice = "PDF report not exported."
+            }
+            reportDocument = nil
         }
         .alert("Monthly Budget", isPresented: $showBudgetEditor) {
             TextField("Monthly Budget", text: $budgetDraft).keyboardType(.decimalPad)
@@ -710,6 +749,23 @@ struct PocketStatsScreen: View {
                 }
             }
         }
+    }
+
+    private var reportButton: some View {
+        Button {
+            guard let onReport else { reportNotice = "Ledger is unavailable."; return }
+            do {
+                let report = try onReport(month)
+                reportDocument = SecondaryReportDocument(data: SecondaryMonthlyPDF.render(report))
+                reportFilename = "Smart-Pocket-Report-" + report.monthKey
+                showReportExporter = true
+            } catch { reportNotice = "Unable to generate this month's report." }
+        } label: {
+            Label("Export PDF Report", systemImage: "arrow.down.doc")
+                .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
+                .pocketSecondaryCard()
+        }.buttonStyle(.plain).disabled(onReport == nil)
+            .accessibilityIdentifier("report.export")
     }
 
     private var budgetCard: some View {
@@ -868,22 +924,6 @@ struct PocketStatsScreen: View {
 
 
 
-private struct SecondaryNativeBackupDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
-    var data: Data
-
-    init(data: Data) { self.data = data }
-    init(configuration: ReadConfiguration) throws {
-        guard let bytes = configuration.file.regularFileContents,
-              bytes.count <= Stage1NativeBackup.maximumBytes else { throw Stage1Error.corruptData }
-        data = bytes
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
-    }
-}
-
 private struct SecondaryBackupFilePanel: View {
     let isRestore: Bool
     var isFlutterMigration = false
@@ -941,17 +981,7 @@ private struct SecondaryBackupFilePanel: View {
         selected = nil; expected = nil; summary = nil
         do {
             let url = try result.get()
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            let bytes = try handle.read(upToCount: Stage1NativeBackup.maximumBytes + 1) ?? Data()
-            let backup: Stage1NativeBackup
-            if isFlutterMigration {
-                backup = try Stage1FlutterMigration.prepare(bytes, sourceTimeZone: .current)
-            } else {
-                backup = try Stage1NativeBackup.decode(bytes)
-            }
+            let backup = try SecondaryNativeBackupDocument.readBackup(at: url, flutter: isFlutterMigration)
             guard let current = onSnapshot() else { notice = "Ledger is unavailable."; return }
             let preview = try backup.preview()
             selected = backup; expected = current; summary = preview; notice = nil
@@ -1046,6 +1076,135 @@ private struct SecondaryBackupFilePanel: View {
     }
 }
 
+// An explicitly labelled in-memory sandbox, not a login or cloud connection.
+// Both fixture ledgers are built here; the actual local ledger is never passed in.
+private struct SecondaryCloudFixturePanel: View {
+    @State private var service = Stage1FixtureCloudBackupService()
+    @State private var session: Stage1CloudSession?
+    @State private var ledgers: [String: Stage1Ledger] = [:]
+    @State private var knownVersions: [String: Int] = [:]
+    @State private var pending: Stage1CloudBackupRecord?
+    @State private var message = "No fixture session."
+    @State private var online = true
+    @State private var confirm = false
+
+    private func choose(_ owner: String) {
+        if let session { service.revoke(session: session) }
+        session = nil; pending = nil
+        do {
+            let next = try service.openFixtureSession(ownerID: owner)
+            if ledgers[owner] == nil {
+                var ledger = Stage1Ledger(accounts: [
+                    .init(id: UUID(), name: "Fixture Cash", liquid: true,
+                          openingMinor: owner == "fixture-a" ? 12500 : 3400)
+                ], entries: [])
+                try ledger.initializeCategories()
+                try ledger.initializeShortcuts()
+                try ledger.initializeBudgets()
+                try ledger.initializeRecurrences()
+                ledgers[owner] = ledger
+            }
+            session = next
+            message = "Fixture session: " + owner
+        } catch { message = "Fixture session could not open." }
+    }
+
+    private func report(_ error: Error) {
+        switch error as? Stage1CloudBackupError {
+        case .offline: message = "Offline: no backup changed."
+        case .missing: message = "No backup for this fixture."
+        case .conflict: message = "Version conflict: review latest first."
+        default: message = "Fixture operation rejected."
+        }
+    }
+
+    private func upload() {
+        guard let session, let local = ledgers[session.ownerID] else { return }
+        pending = nil
+        do {
+            let record = try service.upload(Stage1NativeBackup(ledger: local), session: session,
+                operationID: UUID(), expectedVersion: knownVersions[session.ownerID])
+            knownVersions[session.ownerID] = record.version
+            message = "Fixture backup saved: v" + String(record.version)
+        } catch { report(error) }
+    }
+
+    private func fetch() {
+        guard let session else { return }
+        pending = nil
+        do {
+            let record = try service.latest(session: session)
+            guard record.ownerID == session.ownerID else { throw Stage1CloudBackupError.ownerMismatch }
+            pending = record; knownVersions[session.ownerID] = record.version
+            message = "Fixture backup ready: v" + String(record.version)
+        } catch { report(error) }
+    }
+
+    private func spend() {
+        guard let session, var local = ledgers[session.ownerID],
+              let account = local.accounts.first,
+              let category = local.categories?.first(where: { $0.kind == .expense }) else { return }
+        pending = nil
+        do {
+            try local.upsert(.init(id: UUID(), title: "Fixture expense", minor: 500, kind: .expense,
+                                   accountID: account.id, targetID: nil, category: category.name,
+                                   date: .now, categoryID: category.id))
+            ledgers[session.ownerID] = local
+            message = "Fixture expense recorded."
+        } catch { report(error) }
+    }
+
+    private func restore() {
+        guard let session, let pending, pending.ownerID == session.ownerID else { return }
+        do {
+            let record = try service.latest(session: session)
+            guard record == pending else { throw Stage1CloudBackupError.conflict }
+            ledgers[session.ownerID] = try pending.backup.validated().ledger
+            message = "Fixture backup restored."
+            self.pending = nil
+        } catch { self.pending = nil; report(error) }
+    }
+
+    var body: some View {
+        SecondarySheet(title: "Cloud Backup Sandbox") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Synthetic sandbox only").font(.headline)
+                    Text("No real login, Firebase, network upload or personal ledger access. This in-memory session resets when the panel closes.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Fixture A") { choose("fixture-a") }.buttonStyle(.glass)
+                        Button("Fixture B") { choose("fixture-b") }.buttonStyle(.glass)
+                    }
+                    if let session, let local = ledgers[session.ownerID],
+                       let total = try? Stage1NativeBackup(ledger: local).preview().totalMinor {
+                        Text("Owner: " + session.ownerID).accessibilityIdentifier("cloud.owner")
+                        Text(ringgit(Int(total))).font(.title2.bold()).accessibilityIdentifier("cloud.balance")
+                        Toggle("Simulated network online", isOn: $online)
+                            .onChange(of: online) { _, value in service.online = value; pending = nil }
+                        Button("Record fixture RM5 expense") { spend() }.buttonStyle(.glass)
+                        Button("Save fixture backup") { upload() }.buttonStyle(.glassProminent)
+                        Button("Review latest fixture backup") { fetch() }.buttonStyle(.glass)
+                        if let pending, let preview = try? pending.backup.preview() {
+                            LabeledContent("Backup balance", value: ringgit(Int(preview.totalMinor)))
+                            Button("Restore fixture backup") { confirm = true }.buttonStyle(.glass)
+                        }
+                        Button("End fixture session") {
+                            service.revoke(session: session)
+                            self.session = nil; pending = nil; message = "No fixture session."
+                        }.buttonStyle(.glass)
+                    }
+                    Text(message).font(.footnote).accessibilityIdentifier("cloud.message")
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+            }
+        }
+        .alert("Restore synthetic backup?", isPresented: $confirm) {
+            Button("Restore") { restore() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Only this fixture ledger will change.") }
+    }
+}
+
 struct PocketSettingsScreen: View {
     var currency = "RM"
     var onDarkMode: ((Bool) -> Void)? = nil
@@ -1068,7 +1227,10 @@ struct PocketSettingsScreen: View {
     var onBackupSnapshot: (() -> Stage1Ledger?)? = nil
     var onBackupRestore: ((Stage1NativeBackup, Stage1Ledger) -> String?)? = nil
 
-    @State private var displayName = "Smart Pocket"
+    var profileName: String? = nil
+    var onProfileSave: ((String) -> String?)? = nil
+    @State private var localProfileName = "Smart Pocket"
+    private var displayName: String { profileName ?? localProfileName }
     @State private var dark = false
     private var lazy: Bool { mode.wrappedValue }
     private var monthlyBudget: Double { Double(monthlyBudgetMinor) / 100 }
@@ -1083,6 +1245,7 @@ struct PocketSettingsScreen: View {
         case recurring = "Recurring Transactions", mode = "Operating Mode"
         case backupExport = "Export JSON Backup", backupRestore = "Restore From JSON File"
         case flutterImport = "Import Flutter Backup"
+        case cloudFixture = "Cloud Backup Sandbox"
         var id: String { rawValue }
     }
 
@@ -1146,6 +1309,8 @@ struct PocketSettingsScreen: View {
                 section("Backup & Sync") {
                     row("Cloud Backup Now", "icloud.and.arrow.up", unavailable: true)
                     Divider()
+                    row("Cloud Backup Sandbox", "icloud", detail: "Synthetic only", route: .cloudFixture)
+                    Divider()
                     row("Export JSON Backup", "arrow.down.document", route: .backupExport)
                     Divider()
                     row("Restore Latest Cloud Backup", "icloud.and.arrow.down", unavailable: true)
@@ -1181,7 +1346,10 @@ struct PocketSettingsScreen: View {
         .sheet(item: $path) { route in
             switch route {
             case .profile:
-                SecondaryProfileEditor(name: $displayName)
+                SecondaryProfileEditor(name: displayName, onSave: { updated in
+                    if let onProfileSave { return onProfileSave(updated) }
+                    localProfileName = updated; return nil
+                })
             case .categories:
                 SecondaryCategoriesEditor(categories: categories, onSave: { category in
                     guard let onCategorySave else { return "Ledger is unavailable." }
@@ -1199,6 +1367,8 @@ struct PocketSettingsScreen: View {
                     onRun: { onRecurringRun?() ?? "Ledger is unavailable." })
             case .mode:
                 SecondaryModeEditor(lazy: mode, onChange: onMode)
+            case .cloudFixture:
+                SecondaryCloudFixturePanel()
             case .backupExport, .backupRestore, .flutterImport:
                 SecondaryBackupFilePanel(isRestore: route != .backupExport, isFlutterMigration: route == .flutterImport,
                     onSnapshot: { onBackupSnapshot?() },
@@ -1246,20 +1416,24 @@ struct PocketSettingsScreen: View {
 
 private struct SecondaryProfileEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @Binding var name: String
+    let name: String
+    let onSave: (String) -> String?
     @State private var draft = ""
+    @State private var error: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
-        SecondarySheet(title: "Edit Profile") {
+        SecondarySheet(title: "Edit Profile", onKeyboardDone: { focused = false }) {
             Form {
                 Section("Profile") {
-                    TextField("Display Name", text: $draft).textContentType(.nickname)
+                    TextField("Display Name", text: $draft).textContentType(.nickname).focused($focused)
                 }
+                if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 Button("Save") {
-                    name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    dismiss()
+                    let updated = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let problem = onSave(updated) { error = problem } else { dismiss() }
                 }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.count > 100)
             }.onAppear { draft = name }
         }
     }
