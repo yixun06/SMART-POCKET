@@ -4,7 +4,7 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
-    func testMonthlyBudgetPersistsAndWarningCancelsOrRecordsExactlyOnce() throws {
+    func testMonthlyBudgetPersistsAcrossMonthsAndRelaunch() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2D." + UUID().uuidString]
         app.launch()
@@ -41,29 +41,66 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No monthly budget set"].waitForExistence(timeout: 5))
         app.buttons["Next month"].tap()
         XCTAssertTrue(budgetAmount.waitForExistence(timeout: 5))
-        app.tabBars.buttons["Home"].tap()
-        app.tabBars.buttons["Add"].tap()
-        XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 8))
-        app.buttons["5"].tap()
-        app.buttons["Add Expense"].tap()
-        let cancel = app.buttons["Cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        cancel.tap()
-        app.navigationBars["New Transaction"].buttons["Close"].tap()
+    }
+
+    @MainActor
+    func testMonthlyBudgetPersistsAndWarningCancelsOrRecordsExactlyOnce() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2D." + UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        let total = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
+        func cents() throws -> Int64 {
+            try XCTUnwrap(Stage1Ledger.parseMinor(total.label.replacingOccurrences(of: "Total balance, RM ", with: "").replacingOccurrences(of: ",", with: "")))
+        }
         XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let before = try cents()
+        app.tabBars.buttons["Settings"].tap()
+        let budget = app.buttons["settings.Monthly Budget"]
+        for _ in 0..<4 where !budget.isHittable { app.swipeUp() }
+        XCTAssertTrue(budget.isHittable)
+        budget.tap()
+        let alert = app.alerts["Monthly Budget"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        let field = alert.textFields.firstMatch
+        field.tap()
+        let old = field.value as? String ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count) + "1")
+        XCTAssertEqual(field.value as? String, "1")
+        alert.buttons["Save"].tap()
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(total.waitForExistence(timeout: 20))
         XCTAssertEqual(try cents(), before)
-        app.tabBars.buttons["Add"].tap()
-        XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 8))
-        app.buttons["5"].tap()
-        app.buttons["Add Expense"].tap()
-        let confirm = app.buttons["Continue"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+
+        func openWarning() {
+            app.tabBars.buttons["Add"].tap()
+            let add = app.buttons["Add Expense"]
+            XCTAssertTrue(add.waitForExistence(timeout: 20))
+            app.buttons["RM 5"].tap()
+            XCTAssertTrue(add.isEnabled)
+            add.tap()
+            XCTAssertTrue(app.staticTexts["Monthly budget exceeded"].waitForExistence(timeout: 20))
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "RM 43.20")).firstMatch.exists)
+            XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 15))
+            XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
+        }
+
+        openWarning()
         capture("40-budget-warning")
-        confirm.tap()
-        XCTAssertTrue(total.waitForExistence(timeout: 8))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["New Transaction"].buttons["Close"].waitForExistence(timeout: 15))
+        app.navigationBars["New Transaction"].buttons["Close"].tap()
+        XCTAssertTrue(total.waitForExistence(timeout: 15))
+        XCTAssertEqual(try cents(), before)
+
+        openWarning()
+        app.buttons["Continue"].tap()
+        let expected = NSPredicate(format: "label == %@", "Total balance, RM 5,545.80")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expected, object: total)], timeout: 20), .completed)
         XCTAssertEqual(try cents(), before - 500)
         app.terminate(); app.launch()
-        XCTAssertTrue(total.waitForExistence(timeout: 15))
+        XCTAssertTrue(total.waitForExistence(timeout: 20))
         XCTAssertEqual(try cents(), before - 500)
     }
 
