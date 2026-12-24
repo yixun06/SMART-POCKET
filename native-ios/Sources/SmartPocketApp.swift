@@ -904,20 +904,14 @@ private struct PocketShortcutsManager: View {
             List {
                 if shortcuts.isEmpty { ContentUnavailableView("No shortcuts yet", systemImage: "bolt", description: Text("Create a shortcut for a frequent transaction.")) }
                 ForEach(shortcuts) { shortcut in
-                    let category = categories.first { $0.id == shortcut.categoryID }
-                    HStack(alignment: .center, spacing: 12) {
-                        Button { onRun(shortcut.id) } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(shortcut.label).font(.headline)
-                                    Text(shortcut.kind.rawValue + " · " + (category?.name ?? "Category unavailable") + " · " + ringgit(Int(shortcut.minor))).font(.caption)
-                                    Text(shortcut.useDefaultAccount ? (!lazyMode && shortcut.requiresDetailedReconfirmation ? "Needs reconfirmation" : "Default account") : "Manual account selection").font(.caption2).foregroundStyle(.secondary)
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                            } icon: { Image(systemName: category?.icon ?? "tag").foregroundStyle(PocketPalette.blue) }
-                        }.buttonStyle(.plain).accessibilityIdentifier("shortcut.manage." + shortcut.id.uuidString)
-                        Button("Edit \(shortcut.label)", systemImage: "pencil") { editing = shortcut }.labelStyle(.iconOnly).buttonStyle(.glass)
-                        Button("Delete \(shortcut.label)", systemImage: "trash") { deleting = shortcut }.labelStyle(.iconOnly).buttonStyle(.glass)
-                    }
+                    PocketShortcutListRow(
+                        shortcut: shortcut,
+                        category: categories.first { $0.id == shortcut.categoryID },
+                        lazyMode: lazyMode,
+                        onRun: { onRun(shortcut.id) },
+                        onEdit: { editing = shortcut },
+                        onDelete: { deleting = shortcut }
+                    )
                 }
             }
             .navigationTitle("Shortcuts")
@@ -940,6 +934,50 @@ private struct PocketShortcutsManager: View {
             .alert("Shortcut not saved", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
+        }
+    }
+}
+
+private struct PocketShortcutListRow: View {
+    let shortcut: Stage1Shortcut
+    let category: Stage1Category?
+    let lazyMode: Bool
+    let onRun: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    private var subtitle: String {
+        let kind: String = shortcut.kind.rawValue
+        let categoryName: String = category?.name ?? "Category unavailable"
+        let value: String = ringgit(Int(shortcut.minor))
+        return [kind, categoryName, value].joined(separator: " · ")
+    }
+
+    private var accountDescription: String {
+        guard shortcut.useDefaultAccount else { return "Manual account selection" }
+        return !lazyMode && shortcut.requiresDetailedReconfirmation
+            ? "Needs reconfirmation" : "Default account"
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: onRun) {
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(shortcut.label).font(.headline)
+                        Text(subtitle).font(.caption)
+                        Text(accountDescription).font(.caption2).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                } icon: {
+                    Image(systemName: category?.icon ?? "tag").foregroundStyle(PocketPalette.blue)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("shortcut.manage." + shortcut.id.uuidString)
+            Button("Edit \(shortcut.label)", systemImage: "pencil", action: onEdit)
+                .labelStyle(.iconOnly).buttonStyle(.glass)
+            Button("Delete \(shortcut.label)", systemImage: "trash", action: onDelete)
+                .labelStyle(.iconOnly).buttonStyle(.glass)
         }
     }
 }
