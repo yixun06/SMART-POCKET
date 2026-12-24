@@ -8,7 +8,7 @@ permissions:
 jobs:
   preview:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[account-keyboard-preflight]') && 40 || 30 }}
     defaults:
       run:
         working-directory: native-ios
@@ -27,6 +27,13 @@ jobs:
           brew install xcodegen
           xcodegen generate
           xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; entries=[v for k,vs in sorted(d.items(), key=lambda p:tuple(int(x) for x in p[0].split("iOS-")[-1].split("-")) if "iOS-" in p[0] else (), reverse=True) if "iOS-" in k and int(k.split("iOS-")[-1].split("-")[0]) >= 26 for v in vs if v.get("isAvailable") and v["name"].startswith("iPhone")]; assert entries, "No iPhone simulator with iOS 26+"; matching=[e for e in entries if e["name"] in ("iPhone 17 Pro","iPhone 17")]; print("udid="+(matching or entries)[0]["udid"])' >> "$GITHUB_OUTPUT"
+      - name: Focused account keyboard preflight
+        if: contains(github.event.head_commit.message, '[account-keyboard-preflight]')
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-keyboard.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/PreviewUITests/testAccountAndSettingsEditors -only-testing:SmartPocketPreviewUITests/PreviewUITests/testInvestmentUpdateShowsBalanceAndHistory test
       - name: Capture native screens and test a sample expense
         env:
           DEVICE: ${{ steps.sim.outputs.udid }}
@@ -39,6 +46,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/smart-pocket-preview"
           if [ -d "$RUNNER_TEMP/smart-pocket-preview.xcresult" ]; then
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/smart-pocket-preview.xcresult" --output-path "$RUNNER_TEMP/smart-pocket-preview"
+          fi
+          if [ -d "$RUNNER_TEMP/smart-pocket-keyboard.xcresult" ]; then
+            mkdir -p "$RUNNER_TEMP/smart-pocket-preview/keyboard-preflight"
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/smart-pocket-keyboard.xcresult" --output-path "$RUNNER_TEMP/smart-pocket-preview/keyboard-preflight"
           fi
       - name: Collect Xcode build service crash reports
         if: failure()

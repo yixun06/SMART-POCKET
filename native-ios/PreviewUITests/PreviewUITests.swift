@@ -542,9 +542,16 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Fund Test")
         let balance = app.textFields["Balance"]
-        balance.tap(); balance.typeText("20.00"); app.toolbars.buttons["Done"].tap()
-        for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
-        app.buttons["Save Account"].tap()
+        XCTAssertEqual(name.value as? String, "Fund Test")
+        balance.tap(); balance.typeText("20.00")
+        XCTAssertEqual(balance.value as? String, "20.00")
+        capture("36-investment-account-input")
+        dismissAccountEntryKeyboard(app)
+        let save = app.buttons["Save Account"]
+        for _ in 0..<4 where !save.isHittable { app.swipeUp() }
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "accounts.row.", "Fund Test")).firstMatch
         for _ in 0..<4 where !row.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 8))
@@ -574,6 +581,21 @@ final class PreviewUITests: XCTestCase {
     private func assertSelected(_ tab: XCUIElement) {
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: tab)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+    }
+
+    @MainActor
+    private func dismissAccountEntryKeyboard(_ app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return } // No dismissal is needed if already closed.
+        let done = app.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
+        if done.waitForExistence(timeout: 4), done.isHittable {
+            done.tap()
+        } else {
+            // The account Form supports interactive keyboard dismissal by scrolling.
+            app.swipeUp()
+        }
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "Account keyboard remains visible")
     }
 
     @MainActor
