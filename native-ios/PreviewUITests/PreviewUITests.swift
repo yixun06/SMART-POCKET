@@ -15,7 +15,8 @@ final class PreviewUITests: XCTestCase {
             let number = label.replacingOccurrences(of: "Total balance, RM ", with: "").replacingOccurrences(of: ",", with: "")
             return try XCTUnwrap(Stage1Ledger.parseMinor(number))
         }
-        let before = try minorBalance(total.label)
+        let beforeLabel = total.label
+        let before = try minorBalance(beforeLabel)
         let manage = app.buttons["Manage"]
         for _ in 0..<4 where !manage.isHittable { app.swipeUp() }
         XCTAssertTrue(manage.isHittable)
@@ -34,10 +35,17 @@ final class PreviewUITests: XCTestCase {
         for _ in 0..<4 where !saveShortcut.isHittable { app.swipeUp() }
         XCTAssertTrue(saveShortcut.waitForExistence(timeout: 5))
         XCTAssertTrue(saveShortcut.isEnabled)
+        XCTAssertTrue(saveShortcut.isHittable)
         saveShortcut.tap()
-        let editorClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Add Shortcut"])
-        XCTAssertEqual(XCTWaiter.wait(for: [editorClosed], timeout: 8), .completed)
-        XCTAssertTrue(app.navigationBars["Shortcuts"].waitForExistence(timeout: 5))
+        // The prior recorded simulator video showed successful save and the exact new row,
+        // but the disappearing navigation-bar query timed out on the slow Intel runner.
+        // Require the actual persisted list row and visible manager rather than animation timing.
+        let savedEdit = app.buttons["Edit Coffee Habit"]
+        XCTAssertTrue(savedEdit.waitForExistence(timeout: 45))
+        let savedAmount = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Expense · Food · RM 3.50")).firstMatch
+        XCTAssertTrue(savedAmount.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.navigationBars["Shortcuts"].waitForExistence(timeout: 30))
+        capture("37-shortcut-saved")
         app.navigationBars["Shortcuts"].buttons["Close"].tap()
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
@@ -52,9 +60,10 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(record.waitForExistence(timeout: 5))
         XCTAssertTrue(record.isEnabled)
         record.tap()
-        let reviewClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Review Shortcut"])
-        XCTAssertEqual(XCTWaiter.wait(for: [reviewClosed], timeout: 8), .completed)
-        XCTAssertTrue(total.waitForExistence(timeout: 8))
+        // The visible updated balance, not a dismissal animation, is the acceptance criterion.
+        XCTAssertTrue(total.waitForExistence(timeout: 45))
+        let balanceChanged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", beforeLabel), object: total)
+        XCTAssertEqual(XCTWaiter.wait(for: [balanceChanged], timeout: 45), .completed)
         XCTAssertEqual(try minorBalance(total.label), before - 350)
         app.terminate(); app.launch()
         XCTAssertTrue(total.waitForExistence(timeout: 15))
