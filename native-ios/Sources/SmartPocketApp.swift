@@ -783,7 +783,8 @@ private struct PocketTransactionSheet: View {
             .alert("Unable to save", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "") }
             .confirmationDialog("Monthly budget exceeded", isPresented: Binding(get: { pendingBudgetEntry != nil }, set: { if !$0 { pendingBudgetEntry = nil } }), titleVisibility: .visible, presenting: pendingBudgetEntry) { next in
                 Button("Continue") { pendingBudgetEntry = nil; commitEntry(next) }
-                Button("Cancel", role: .cancel) { pendingBudgetEntry = nil }
+                // iOS 26 anchored dialogs omit the cancel-role action. Keep an explicit visible choice.
+                Button("Cancel") { pendingBudgetEntry = nil }
             } message: { _ in Text(budgetWarning) }
             .scrollDismissesKeyboard(.interactively)
             .background(PocketPalette.canvas)
@@ -1193,7 +1194,8 @@ private struct PocketShortcutReview: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) } }
                 .confirmationDialog("Monthly budget exceeded", isPresented: $showBudgetWarning, titleVisibility: .visible) {
                     Button("Continue") { record() }
-                    Button("Cancel", role: .cancel) {}
+                    // Keep Cancel visible in an anchored confirmation dialog.
+                    Button("Cancel") { showBudgetWarning = false }
                 } message: { Text(budgetWarning) }
                 .alert("Unable to record shortcut", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) { error = nil } } message: { Text(error ?? "") }
         }
