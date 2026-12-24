@@ -50,6 +50,7 @@ struct Stage1Entry: Codable, Equatable, Identifiable {
     var date: Date
     var splits: [Stage1Split]? = nil
     var categoryID: UUID? = nil
+    var source: String? = nil
 }
 
 struct Stage1Category: Codable, Equatable, Identifiable {
@@ -59,9 +60,22 @@ struct Stage1Category: Codable, Equatable, Identifiable {
     var icon: String
 }
 
+struct Stage1Shortcut: Codable, Equatable, Identifiable {
+    var id: UUID
+    var label: String
+    var minor: Int64
+    var kind: Stage1Kind
+    var categoryID: UUID
+    var useDefaultAccount: Bool = false
+    var detailedDefaultID: UUID? = nil
+    var lazyPoolTag: String? = nil
+    var requiresDetailedReconfirmation: Bool = false
+}
+
 enum Stage1Error: Error, Equatable {
     case corruptData, invalidAmount, missingAccount, ineligibleAccount, sameAccount, insufficientFunds, overflow
     case invalidCategory, duplicateCategory, categoryInUse
+    case invalidShortcut, shortcutNeedsReconfirmation
 }
 
 struct Stage1Ledger: Codable, Equatable {
@@ -71,6 +85,8 @@ struct Stage1Ledger: Codable, Equatable {
     var lazyMode: Bool? = nil
     // nil denotes a pre-category snapshot; an initialized empty array is distinct.
     var categories: [Stage1Category]? = nil
+    // nil is a pre-shortcut snapshot; [] means intentionally no shortcuts.
+    var shortcuts: [Stage1Shortcut]? = nil
 
     private static func isOrdinary(_ kind: Stage1Kind) -> Bool { kind == .expense || kind == .income }
     private static func normalizedCategoryName(_ name: String) -> String {
@@ -96,6 +112,127 @@ struct Stage1Ledger: Codable, Equatable {
                 guard let id = entry.categoryID, let category = categories.first(where: { $0.id == id }), category.kind == entry.kind else { throw Stage1Error.corruptData }
             } else if entry.categoryID != nil { throw Stage1Error.corruptData }
         }
+    }
+
+    private func shortcutAccountIsEligible(_ id: UUID?) -> Bool {
+        guard let id, let account = accounts.first(where: { $0.id == id }) else { return false }
+        return account.type.lowercased() != "investment"
+    }
+
+    func validateShortcuts() throws {
+        guard let shortcuts else { return }
+        guard let categories else { throw Stage1Error.corruptData }
+        var ids = Set<UUID>()
+        for shortcut in shortcuts {
+            guard ids.insert(shortcut.id).inserted, !shortcut.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  shortcut.minor > 0, Self.isOrdinary(shortcut.kind),
+                  categories.contains(where: { $0.id == shortcut.categoryID && $0.kind == shortcut.kind }) else { throw Stage1Error.corruptData }
+            if shortcut.useDefaultAccount {
+                if let pool = shortcut.lazyPoolTag, !["daily_use", "savings", "investment"].contains(pool) { throw Stage1Error.corruptData }
+                if lazyMode == true && shortcut.lazyPoolTag == nil { throw Stage1Error.corruptData }
+                if lazyMode != true && !shortcut.requiresDetailedReconfirmation && !shortcutAccountIsEligible(shortcut.detailedDefaultID) { throw Stage1Error.corruptData }
+            } else if shortcut.detailedDefaultID != nil || shortcut.lazyPoolTag != nil || shortcut.requiresDetailedReconfirmation {
+                throw Stage1Error.corruptData
+            }
+        }
+    }
+
+    mutating func initializeShortcuts(seedPreviewExamples: Bool = false) throws {
+        if shortcuts != nil { try validateShortcuts(); return }
+        guard let categories else { throw Stage1Error.invalidCategory }
+        var candidate = self
+        candidate.shortcuts = []
+        if seedPreviewExamples {
+            let fixtures: [(String, String, Int64, Stage1Kind)] = [
+                ("Allowance", "Other", 100000, .income), ("Salary", "Salary", 170000, .income),
+                ("Lunch", "Food", 1400, .expense), ("Train", "Transport", 200, .expense)
+            ]
+            // Existing preview-only cards become editable local records. Do not
+            // recreate a category the user intentionally deleted at a previous stage.
+            for fixture in fixtures {
+                if let category = categories.first(where: { $0.name == fixture.1 && $0.kind == fixture.3 }) {
+                    candidate.shortcuts?.append(.init(id: UUID(), label: fixture.0, minor: fixture.2, kind: fixture.3, categoryID: category.id))
+                }
+            }
+        }
+        try candidate.validateShortcuts()
+        guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
+        self = candidate
+    }
+
+    mutating func saveShortcut(_ shortcut: Stage1Shortcut, effectiveLazy: Bool? = nil) throws {
+        try validateShortcuts()
+        guard var list = shortcuts, let categories else { throw Stage1Error.invalidShortcut }
+        var next = shortcut
+        next.label = next.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !next.label.isEmpty, next.minor > 0, Self.isOrdinary(next.kind),
+              categories.contains(where: { $0.id == next.categoryID && $0.kind == next.kind }) else { throw Stage1Error.invalidShortcut }
+        if !next.useDefaultAccount {
+            next.detailedDefaultID = nil
+            next.lazyPoolTag = nil
+            next.requiresDetailedReconfirmation = false
+        } else if (lazyMode ?? effectiveLazy ?? false) {
+            let pool = next.lazyPoolTag ?? (next.kind == .income ? "savings" : "daily_use")
+            guard ["daily_use", "savings", "investment"].contains(pool) else { throw Stage1Error.invalidShortcut }
+            next.lazyPoolTag = pool
+            // A Lazy edit must not confirm a Detailed account.
+            next.requiresDetailedReconfirmation = !shortcutAccountIsEligible(next.detailedDefaultID)
+        } else {
+            guard shortcutAccountIsEligible(next.detailedDefaultID) else { throw Stage1Error.ineligibleAccount }
+            let tag = next.detailedDefaultID.flatMap { id in accounts.first(where: { $0.id == id }) }.map { Self.tag($0.bucket) }
+            next.lazyPoolTag = tag.flatMap { ["daily_use", "savings", "investment"].contains($0) ? $0 : nil } ?? (next.kind == .income ? "savings" : "daily_use")
+            next.requiresDetailedReconfirmation = false
+        }
+        if let index = list.firstIndex(where: { $0.id == next.id }) { list[index] = next } else { list.append(next) }
+        var candidate = self
+        candidate.shortcuts = list
+        if candidate.lazyMode == nil { candidate.lazyMode = effectiveLazy }
+        try candidate.validateShortcuts()
+        guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
+        self = candidate
+    }
+
+    mutating func deleteShortcut(_ id: UUID) throws {
+        try validateShortcuts()
+        guard let list = shortcuts, list.contains(where: { $0.id == id }) else { throw Stage1Error.invalidShortcut }
+        var candidate = self
+        candidate.shortcuts = list.filter { $0.id != id }
+        try candidate.validateShortcuts()
+        guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
+        self = candidate
+    }
+
+    // Keep a formerly selected detailed ID as history, but block the default
+    // if a later account edit makes it ineligible. No automatic rerouting.
+    mutating func reconcileShortcutAccounts() {
+        guard var list = shortcuts else { return }
+        for i in list.indices where list[i].useDefaultAccount && !shortcutAccountIsEligible(list[i].detailedDefaultID) {
+            list[i].requiresDetailedReconfirmation = true
+        }
+        shortcuts = list
+    }
+
+    mutating func executeShortcut(_ shortcutID: UUID, entryID: UUID, date: Date, manualAccountID: UUID? = nil, effectiveLazy: Bool? = nil) throws {
+        try validateCategories()
+        try validateShortcuts()
+        guard let shortcut = shortcuts?.first(where: { $0.id == shortcutID }),
+              let category = categories?.first(where: { $0.id == shortcut.categoryID }),
+              !entries.contains(where: { $0.id == entryID }) else { throw Stage1Error.invalidShortcut }
+        var candidate = self
+        if lazyMode ?? effectiveLazy ?? false {
+            try candidate.addLazy(id: entryID, minor: shortcut.minor, kind: shortcut.kind, date: date, categoryID: category.id, title: shortcut.label, source: "shortcut")
+        } else {
+            let chosen: UUID?
+            if shortcut.useDefaultAccount {
+                guard !shortcut.requiresDetailedReconfirmation else { throw Stage1Error.shortcutNeedsReconfirmation }
+                chosen = shortcut.detailedDefaultID
+            } else { chosen = manualAccountID }
+            guard let chosen, shortcutAccountIsEligible(chosen) else { throw Stage1Error.ineligibleAccount }
+            let entry = Stage1Entry(id: entryID, title: shortcut.label, minor: shortcut.minor, kind: shortcut.kind, accountID: chosen, targetID: nil, category: category.name, date: date, categoryID: category.id, source: "shortcut")
+            try candidate.upsert(entry)
+        }
+        try candidate.validateShortcuts()
+        self = candidate
     }
 
     // Explicit preview migration: preserve source category text, every existing
@@ -142,12 +279,13 @@ struct Stage1Ledger: Codable, Equatable {
         guard Self.isOrdinary(next.kind), !next.name.isEmpty, !next.icon.isEmpty else { throw Stage1Error.invalidCategory }
         guard !catalog.contains(where: { $0.id != next.id && $0.kind == next.kind && Self.normalizedCategoryName($0.name) == Self.normalizedCategoryName(next.name) }) else { throw Stage1Error.duplicateCategory }
         if let index = catalog.firstIndex(where: { $0.id == next.id }) {
-            if catalog[index].kind != next.kind && entries.contains(where: { $0.categoryID == next.id }) { throw Stage1Error.categoryInUse }
+            if catalog[index].kind != next.kind && (entries.contains(where: { $0.categoryID == next.id }) || (shortcuts?.contains(where: { $0.categoryID == next.id }) ?? false)) { throw Stage1Error.categoryInUse }
             catalog[index] = next
         } else { catalog.append(next) }
         var candidate = self
         candidate.categories = catalog
         try candidate.validateCategories()
+        try candidate.validateShortcuts()
         guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
         self = candidate
     }
@@ -157,22 +295,42 @@ struct Stage1Ledger: Codable, Equatable {
     mutating func deleteCategory(_ id: UUID, reassignTo replacement: UUID?) throws {
         try validateCategories()
         guard let catalog = categories, let old = catalog.first(where: { $0.id == id }) else { throw Stage1Error.invalidCategory }
-        let referenced = entries.contains { $0.categoryID == id }
+        let referenced = entries.contains { $0.categoryID == id } || (shortcuts?.contains(where: { $0.categoryID == id }) ?? false)
         if referenced && replacement == nil { throw Stage1Error.categoryInUse }
         if let replacement {
             guard replacement != id, catalog.contains(where: { $0.id == replacement && $0.kind == old.kind }) else { throw Stage1Error.invalidCategory }
         }
         var candidate = self
         for i in candidate.entries.indices where candidate.entries[i].categoryID == id { candidate.entries[i].categoryID = replacement }
+        if let replacement, var list = candidate.shortcuts {
+            for i in list.indices where list[i].categoryID == id { list[i].categoryID = replacement }
+            candidate.shortcuts = list
+        }
         candidate.categories = catalog.filter { $0.id != id }
         try candidate.validateCategories()
+        try candidate.validateShortcuts()
         guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
         self = candidate
     }
 
-    mutating func switchMode(lazy: Bool) throws {
-        _ = try balances()
-        lazyMode = lazy
+    mutating func switchMode(lazy: Bool, previousLazy: Bool? = nil) throws {
+        let previous = try balances()
+        try validateShortcuts()
+        var candidate = self
+        let wasLazy = lazyMode ?? previousLazy ?? false
+        if wasLazy != lazy, var list = candidate.shortcuts {
+            for i in list.indices where list[i].useDefaultAccount {
+                if lazy {
+                    let tag = list[i].detailedDefaultID.flatMap { id in accounts.first(where: { $0.id == id }) }.map { Self.tag($0.bucket) }
+                    list[i].lazyPoolTag = tag.flatMap { ["daily_use", "savings", "investment"].contains($0) ? $0 : nil } ?? (list[i].kind == .income ? "savings" : "daily_use")
+                } else { list[i].requiresDetailedReconfirmation = true }
+            }
+            candidate.shortcuts = list
+        }
+        candidate.lazyMode = lazy
+        try candidate.validateShortcuts()
+        guard try candidate.balances() == previous else { throw Stage1Error.corruptData }
+        self = candidate
     }
 
     static func tag(_ value: String) -> String { value.lowercased().replacingOccurrences(of: " ", with: "_") }
@@ -298,7 +456,7 @@ struct Stage1Ledger: Codable, Equatable {
     }
 
     // Stage 1 has no creation timestamps. Array order preserves its existing account order.
-    mutating func addLazy(id: UUID, minor: Int64, kind: Stage1Kind, date: Date, allowSavingsFallback: Bool? = nil, categoryID: UUID? = nil, title: String? = nil) throws {
+    mutating func addLazy(id: UUID, minor: Int64, kind: Stage1Kind, date: Date, allowSavingsFallback: Bool? = nil, categoryID: UUID? = nil, title: String? = nil, source: String? = nil) throws {
         guard minor > 0, kind == .income || kind == .expense else { throw Stage1Error.invalidAmount }
         guard !entries.contains(where: { $0.id == id }) else { throw Stage1Error.corruptData }
         let current = try balances()
@@ -322,6 +480,7 @@ struct Stage1Ledger: Codable, Equatable {
         var entry = Stage1Entry(id: id, title: kind.rawValue, minor: minor, kind: kind, accountID: first.accountID, targetID: nil, category: kind == .income ? "savings" : "daily_use", date: date)
         if let title { entry.title = title }
         entry.categoryID = categoryID
+        entry.source = source
         if let categoryID, let selected = categories?.first(where: { $0.id == categoryID }) { entry.category = selected.name }
         entry.splits = splits
         try upsert(entry)
@@ -350,7 +509,8 @@ struct Stage1Ledger: Codable, Equatable {
 // Never replace bytes that fail to decode. The caller can surface the error and
 // retain both the old and new keys for recovery.
 struct Stage1Store {
-    static let key = "smart-pocket-native-parity-state-v5"
+    static let key = "smart-pocket-native-parity-state-v6"
+    static let stage2C1Key = "smart-pocket-native-parity-state-v5"
     static let stage2BKey = "smart-pocket-native-parity-state-v4"
     static let stage2Key = "smart-pocket-native-parity-state-v3"
     static let stage1Key = "smart-pocket-native-parity-state-v2"
@@ -365,25 +525,31 @@ struct Stage1Store {
     func load() throws -> Stage1Ledger {
         if defaults.object(forKey: Self.key) != nil {
             guard let data = defaults.data(forKey: Self.key) else { throw Stage1Error.corruptData }
-            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil else { throw Stage1Error.corruptData }
+            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
+            return state
+        }
+        if defaults.object(forKey: Self.stage2C1Key) != nil {
+            guard let data = defaults.data(forKey: Self.stage2C1Key),
+                  let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2BKey) != nil {
             guard let data = defaults.data(forKey: Self.stage2BKey),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage1Key) != nil {
             guard let data = defaults.data(forKey: Self.stage1Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil, (try? state.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
             try save(state)
             return state
         }
@@ -422,13 +588,14 @@ struct Stage1Store {
     func save(_ state: Stage1Ledger) throws {
         _ = try state.balances()
         try state.validateCategories()
-        if defaults.object(forKey: Self.key) == nil, defaults.object(forKey: Self.stage2BKey) != nil {
+        try state.validateShortcuts()
+        if defaults.object(forKey: Self.key) == nil, (defaults.object(forKey: Self.stage2C1Key) != nil || defaults.object(forKey: Self.stage2BKey) != nil) {
             _ = try load()
         }
         if defaults.object(forKey: Self.key) != nil {
             guard let existing = defaults.data(forKey: Self.key),
                   let decoded = try? JSONDecoder().decode(Stage1Ledger.self, from: existing),
-                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil else { throw Stage1Error.corruptData }
+                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil, (try? decoded.validateShortcuts()) != nil else { throw Stage1Error.corruptData }
         }
         let data = try JSONEncoder().encode(state)
         defaults.set(data, forKey: Self.key)

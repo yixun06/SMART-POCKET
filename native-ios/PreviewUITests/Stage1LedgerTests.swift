@@ -1,6 +1,109 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testShortcutMigrationPersistedIDsAndModeReconfirmation() throws {
+        let suite = "Stage2C2." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let daily = UUID(), savings = UUID(), id = UUID()
+        var ledger = Stage1Ledger(accounts: [
+            .init(id: daily, name: "Daily", liquid: true, openingMinor: 100, bucket: "Daily Use"),
+            .init(id: savings, name: "Savings", liquid: true, openingMinor: 200, bucket: "Savings")
+        ], entries: [])
+        try ledger.initializeCategories()
+        let saved = try JSONEncoder().encode(ledger)
+        defaults.set(saved, forKey: Stage1Store.stage2C1Key)
+        let store = Stage1Store(defaults: defaults)
+        ledger = try store.load()
+        try ledger.initializeShortcuts()
+        let food = try XCTUnwrap(ledger.categories?.first(where: { $0.name == "Food" }))
+        let shortcut = Stage1Shortcut(id: id, label: " Lunch ", minor: 30, kind: .expense, categoryID: food.id, useDefaultAccount: true, detailedDefaultID: daily)
+        try ledger.saveShortcut(shortcut)
+        let originalBalances = try ledger.balances(), originalAccounts = ledger.accounts
+        try ledger.switchMode(lazy: true)
+        XCTAssertEqual(ledger.shortcuts?.first?.id, id)
+        XCTAssertEqual(ledger.shortcuts?.first?.detailedDefaultID, daily)
+        XCTAssertEqual(ledger.shortcuts?.first?.lazyPoolTag, "daily_use")
+        try ledger.switchMode(lazy: false)
+        XCTAssertEqual(ledger.shortcuts?.first?.requiresDetailedReconfirmation, true)
+        XCTAssertEqual(ledger.accounts, originalAccounts)
+        XCTAssertEqual(try ledger.balances(), originalBalances)
+        let before = ledger
+        XCTAssertThrowsError(try ledger.executeShortcut(id, entryID: UUID(), date: Date())) { XCTAssertEqual($0 as? Stage1Error, .shortcutNeedsReconfirmation) }
+        XCTAssertEqual(ledger, before)
+        var confirmed = try XCTUnwrap(ledger.shortcuts?.first)
+        confirmed.detailedDefaultID = savings
+        try ledger.saveShortcut(confirmed)
+        XCTAssertEqual(ledger.shortcuts?.first?.requiresDetailedReconfirmation, false)
+        try store.save(ledger)
+        XCTAssertEqual(try store.load(), ledger)
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.stage2C1Key), saved)
+    }
+
+    func testShortcutExactExecutionAndCategoryReassignment() throws {
+        let daily = UUID(), savings = UUID(), shortcutID = UUID(), entryID = UUID(), date = Date()
+        var ledger = Stage1Ledger(accounts: [
+            .init(id: daily, name: "Daily", liquid: true, openingMinor: 100, bucket: "Daily Use"),
+            .init(id: savings, name: "Savings", liquid: true, openingMinor: 300, bucket: "Savings")
+        ], entries: [])
+        try ledger.initializeCategories()
+        try ledger.initializeShortcuts()
+        let food = try XCTUnwrap(ledger.categories?.first(where: { $0.name == "Food" }))
+        let bills = try XCTUnwrap(ledger.categories?.first(where: { $0.name == "Bills" }))
+        try ledger.saveShortcut(.init(id: shortcutID, label: "Lunch", minor: 150, kind: .expense, categoryID: food.id))
+        let before = ledger
+        XCTAssertThrowsError(try ledger.executeShortcut(shortcutID, entryID: entryID, date: date, manualAccountID: daily))
+        XCTAssertEqual(ledger, before)
+        try ledger.switchMode(lazy: true)
+        let noFallback = ledger
+        XCTAssertThrowsError(try ledger.executeShortcut(shortcutID, entryID: entryID, date: date))
+        XCTAssertEqual(ledger, noFallback)
+        ledger.allowSavingsFallback = true
+        try ledger.executeShortcut(shortcutID, entryID: entryID, date: date)
+        XCTAssertEqual(ledger.entries.last?.splits, [.init(accountID: daily, minor: 100), .init(accountID: savings, minor: 50)])
+        XCTAssertEqual(ledger.entries.last?.source, "shortcut")
+        XCTAssertEqual(ledger.entries.last?.id, entryID)
+        let total = try ledger.balances()
+        let after = ledger
+        XCTAssertThrowsError(try ledger.executeShortcut(shortcutID, entryID: entryID, date: date))
+        XCTAssertThrowsError(try ledger.deleteCategory(food.id, reassignTo: nil))
+        XCTAssertEqual(ledger, after)
+        try ledger.deleteCategory(food.id, reassignTo: bills.id)
+        XCTAssertEqual(ledger.shortcuts?.first?.categoryID, bills.id)
+        XCTAssertEqual(ledger.entries.last?.categoryID, bills.id)
+        XCTAssertEqual(try ledger.balances(), total)
+        try ledger.deleteShortcut(shortcutID)
+        XCTAssertEqual(ledger.shortcuts, [])
+        XCTAssertEqual(ledger.entries.last?.id, entryID)
+        XCTAssertEqual(try ledger.balances(), total)
+    }
+
+    func testInvalidatedDefaultNeverSilentlyReroutes() throws {
+        let account = UUID(), income = UUID()
+        var ledger = Stage1Ledger(accounts: [
+            .init(id: account, name: "Cash", liquid: true, openingMinor: 200),
+            .init(id: income, name: "Savings", liquid: true, openingMinor: 100, bucket: "Savings")
+        ], entries: [])
+        try ledger.initializeCategories()
+        try ledger.initializeShortcuts()
+        let food = try XCTUnwrap(ledger.categories?.first(where: { $0.name == "Food" }))
+        let shortcutID = UUID()
+        try ledger.saveShortcut(.init(id: shortcutID, label: "Coffee", minor: 50, kind: .expense, categoryID: food.id, useDefaultAccount: true, detailedDefaultID: account))
+        ledger.accounts[0].type = "Investment"
+        ledger.reconcileShortcutAccounts()
+        XCTAssertEqual(ledger.shortcuts?.first?.detailedDefaultID, account)
+        XCTAssertEqual(ledger.shortcuts?.first?.requiresDetailedReconfirmation, true)
+        let before = ledger
+        XCTAssertThrowsError(try ledger.executeShortcut(shortcutID, entryID: UUID(), date: Date()))
+        XCTAssertEqual(ledger, before)
+        var draft = try XCTUnwrap(ledger.shortcuts?.first)
+        draft.detailedDefaultID = income
+        try ledger.saveShortcut(draft)
+        try ledger.executeShortcut(shortcutID, entryID: UUID(), date: Date())
+        XCTAssertEqual(try ledger.balances()[account], 200)
+        XCTAssertEqual(try ledger.balances()[income], 50)
+    }
+
     func testCategoryMigrationPreservesV4HistoryAndReassignment() throws {
         let suite = "Stage2C1." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

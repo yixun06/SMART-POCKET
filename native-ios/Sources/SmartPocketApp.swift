@@ -100,20 +100,6 @@ func ringgit(_ minorUnits: Int) -> String {
     return (minorUnits < 0 ? "− " : "") + "RM " + value
 }
 
-private struct Shortcut: Identifiable {
-    var name: String
-    var category: PocketCategory
-    var amount: Int
-    var kind: EntryKind
-    var id: String { name }
-    static let examples: [Self] = [
-        .init(name: "Allowance", category: .education, amount: 100000, kind: .income),
-        .init(name: "Salary", category: .salary, amount: 170000, kind: .income),
-        .init(name: "Lunch", category: .food, amount: 1400, kind: .expense),
-        .init(name: "Train", category: .transit, amount: 200, kind: .expense)
-    ]
-}
-
 @main
 struct SmartPocketApp: App {
     var body: some Scene {
@@ -129,10 +115,12 @@ struct PocketTabs: View {
     enum Modal: Identifiable {
         case transaction(PocketEntry?)
         case shortcuts, operatingMode, previewInfo
+        case runShortcut(UUID)
         var id: String {
             switch self {
             case .transaction(let entry): entry?.id.uuidString ?? "new"
             case .shortcuts: "shortcuts"
+            case .runShortcut(let id): "shortcut-" + id.uuidString
             case .operatingMode: "mode"
             case .previewInfo: "preview"
             }
@@ -200,6 +188,7 @@ struct PocketTabs: View {
             if let changedID = changedPrimaryID(in: next, previous: ledger) {
                 try? candidate.selectPrimary(changedID)
             }
+            candidate.reconcileShortcutAccounts()
             persist(candidate)
         })
     }
@@ -220,6 +209,38 @@ struct PocketTabs: View {
             persist(candidate)
         })
     }
+    private var shortcutsBinding: Binding<[Stage1Shortcut]> {
+        Binding(get: { ledger?.shortcuts ?? [] }, set: { _ in })
+    }
+    private func saveShortcut(_ shortcut: Stage1Shortcut) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do {
+            try candidate.saveShortcut(shortcut, effectiveLazy: lazyMode)
+            persist(candidate)
+            return storageError
+        } catch Stage1Error.ineligibleAccount { return "Select an eligible default account." }
+        catch { return "Check the shortcut name, amount and category." }
+    }
+    private func deleteShortcut(_ id: UUID) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do { try candidate.deleteShortcut(id); persist(candidate); return storageError }
+        catch { return "Unable to delete this shortcut." }
+    }
+    private func runShortcut(_ id: UUID, entryID: UUID, accountID: UUID?) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do {
+            try candidate.executeShortcut(id, entryID: entryID, date: .now, manualAccountID: accountID, effectiveLazy: lazyMode)
+            persist(candidate)
+            return storageError
+        } catch Stage1Error.insufficientFunds { return "Insufficient balance." }
+        catch Stage1Error.shortcutNeedsReconfirmation { return "Reconfirm the default account before using this shortcut." }
+        catch { return "The shortcut could not be recorded. Check the account and amount." }
+    }
+    private func reconfirmShortcut(_ id: UUID, accountID: UUID) -> String? {
+        guard var shortcut = ledger?.shortcuts?.first(where: { $0.id == id }) else { return "Shortcut unavailable." }
+        shortcut.detailedDefaultID = accountID
+        return saveShortcut(shortcut)
+    }
     private var categoryBinding: Binding<[Stage1Category]> {
         Binding(get: { ledger?.categories ?? [] }, set: { _ in })
     }
@@ -230,7 +251,7 @@ struct PocketTabs: View {
             persist(candidate)
             return storageError
         } catch Stage1Error.duplicateCategory { return "A category with this name and type already exists." }
-        catch Stage1Error.categoryInUse { return "Reassign its transaction history before changing the category type." }
+        catch Stage1Error.categoryInUse { return "Reassign its transactions and shortcuts before changing the category type." }
         catch { return "Unable to save this category." }
     }
     private func deleteCategory(_ id: UUID, replacement: UUID?) -> String? {
@@ -239,7 +260,7 @@ struct PocketTabs: View {
             try candidate.deleteCategory(id, reassignTo: replacement)
             persist(candidate)
             return storageError
-        } catch Stage1Error.categoryInUse { return "This category has transactions. Choose a replacement of the same type." }
+        } catch Stage1Error.categoryInUse { return "This category is used by transactions or shortcuts. Choose a replacement of the same type." }
         catch { return "Unable to delete this category." }
     }
     private var ledgerDefaults: UserDefaults {
@@ -255,7 +276,7 @@ struct PocketTabs: View {
     private func switchMode(_ lazy: Bool) -> String? {
         guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
         do {
-            try candidate.switchMode(lazy: lazy)
+            try candidate.switchMode(lazy: lazy, previousLazy: lazyMode)
             try Stage1Store(defaults: ledgerDefaults).save(candidate)
             ledger = candidate
             return nil
@@ -304,10 +325,10 @@ struct PocketTabs: View {
             do {
                 let store = Stage1Store(defaults: ledgerDefaults)
                 var state = try store.load()
-                if state.categories == nil {
-                    try state.initializeCategories()
-                    try store.save(state)
-                }
+                let needsMigration = state.categories == nil || state.shortcuts == nil
+                if state.categories == nil { try state.initializeCategories() }
+                if state.shortcuts == nil { try state.initializeShortcuts(seedPreviewExamples: true) }
+                if needsMigration { try store.save(state) }
                 ledger = state
             }
             catch { storageError = "Unable to load your ledger. Existing data has been preserved; saving is disabled." }
@@ -335,12 +356,17 @@ struct PocketTabs: View {
             case .transaction(let existing):
                 PocketTransactionSheet(entry: existing, editing: existing.map { entry in entries.contains(where: { $0.id == entry.id }) } ?? false, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], ledger: ledger, onSave: { next in saveEntry(next, lazy: lazyMode && !entries.contains(where: { $0.id == next.id })) })
             case .shortcuts:
-                NavigationStack {
-                    List(Shortcut.examples) { shortcut in
-                        Label(shortcut.name + " · " + ringgit(shortcut.amount), systemImage: shortcut.category.icon)
-                    }.navigationTitle("Shortcuts")
+                PocketShortcutsManager(shortcuts: shortcutsBinding, categories: ledger?.categories ?? [], accounts: ledger?.accounts ?? [], lazyMode: lazyMode, onSave: saveShortcut, onDelete: deleteShortcut, onRun: { modal = .runShortcut($0) })
+                    .presentationDragIndicator(.visible)
+            case .runShortcut(let id):
+                if let shortcut = ledger?.shortcuts?.first(where: { $0.id == id }),
+                   let category = ledger?.categories?.first(where: { $0.id == shortcut.categoryID }) {
+                    PocketShortcutReview(shortcut: shortcut, category: category, accounts: ledger?.accounts ?? [], lazyMode: lazyMode,
+                                         onReconfirm: { reconfirmShortcut(id, accountID: $0) }, onRecord: { entryID, accountID in runShortcut(id, entryID: entryID, accountID: accountID) })
+                        .presentationDragIndicator(.visible)
+                } else {
+                    ContentUnavailableView("Shortcut unavailable", systemImage: "bolt.slash")
                 }
-                .presentationDragIndicator(.visible)
             case .operatingMode:
                 SecondaryModeEditor(lazy: Binding(get: { lazyMode }, set: { _ in }), onChange: switchMode)
                 .presentationDragIndicator(.visible)
@@ -386,7 +412,8 @@ struct PocketTabs: View {
             if lazy {
                 try candidate.addLazy(id: next.id, minor: Int64(next.minorUnits), kind: kind, date: next.date, categoryID: next.categoryID, title: next.title)
             } else {
-                let newEntry = Stage1Entry(id: next.id, title: next.title, minor: Int64(next.minorUnits), kind: kind, accountID: next.account, targetID: next.target, category: next.categoryName, date: next.date, categoryID: next.categoryID)
+                let originalSource = candidate.entries.first(where: { $0.id == next.id })?.source
+                let newEntry = Stage1Entry(id: next.id, title: next.title, minor: Int64(next.minorUnits), kind: kind, accountID: next.account, targetID: next.target, category: next.categoryName, date: next.date, categoryID: next.categoryID, source: originalSource)
                 try candidate.upsert(newEntry)
             }
             persist(candidate)
@@ -416,22 +443,23 @@ struct PocketTabs: View {
                 VStack(alignment: .leading, spacing: 17) {
                     section("Quick Shortcuts", action: "Manage") { modal = .shortcuts }
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 14) {
-                        ForEach(Shortcut.examples) { shortcut in
-                            Button {
-                                modal = .transaction(PocketEntry(title: shortcut.name, minorUnits: shortcut.amount, kind: shortcut.kind, account: ledger?.eligibleAccounts.last?.id ?? UUID(), category: shortcut.category))
-                            } label: {
+                        ForEach(ledger?.shortcuts ?? []) { shortcut in
+                            let category = ledger?.categories?.first(where: { $0.id == shortcut.categoryID })
+                            let palette = PocketCategory(rawValue: category?.name ?? "") ?? .other
+                            Button { modal = .runShortcut(shortcut.id) } label: {
                                 VStack(spacing: 6) {
-                                    Image(systemName: shortcut.category.icon)
+                                    Image(systemName: category?.icon ?? "tag")
                                         .font(.system(size: 21, weight: .medium))
-                                        .foregroundStyle(shortcut.category.foreground)
+                                        .foregroundStyle(palette.foreground)
                                         .frame(width: 53, height: 53)
-                                        .background(shortcut.category.tint, in: Circle())
-                                    Text(shortcut.name).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
-                                    Text(ringgit(shortcut.amount)).font(.caption2).monospacedDigit().foregroundStyle(PocketPalette.muted).multilineTextAlignment(.center)
+                                        .background(palette.tint, in: Circle())
+                                    Text(shortcut.label).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                                    Text(ringgit(Int(shortcut.minor))).font(.caption2).monospacedDigit().foregroundStyle(PocketPalette.muted).multilineTextAlignment(.center)
                                 }.frame(maxWidth: .infinity)
                             }.buttonStyle(.plain)
-                                .accessibilityLabel("\(shortcut.name), \(ringgit(shortcut.amount))")
-                                .accessibilityHint("Opens a transaction with this shortcut")
+                                .accessibilityLabel("\(shortcut.label), \(ringgit(Int(shortcut.minor)))")
+                                .accessibilityIdentifier("shortcut.home." + shortcut.id.uuidString)
+                                .accessibilityHint("Review and record this shortcut")
                         }
                     }
                 }
@@ -855,5 +883,209 @@ private struct PocketTransactionSheet: View {
 
     private func caption(_ title: String) -> some View {
         Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+    }
+}
+
+private struct PocketShortcutsManager: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var shortcuts: [Stage1Shortcut]
+    let categories: [Stage1Category]
+    let accounts: [Stage1Account]
+    let lazyMode: Bool
+    let onSave: (Stage1Shortcut) -> String?
+    let onDelete: (UUID) -> String?
+    let onRun: (UUID) -> Void
+    @State private var editing: Stage1Shortcut?
+    @State private var deleting: Stage1Shortcut?
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if shortcuts.isEmpty { ContentUnavailableView("No shortcuts yet", systemImage: "bolt", description: Text("Create a shortcut for a frequent transaction.")) }
+                ForEach(shortcuts) { shortcut in
+                    let category = categories.first { $0.id == shortcut.categoryID }
+                    HStack(alignment: .center, spacing: 12) {
+                        Button { onRun(shortcut.id) } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(shortcut.label).font(.headline)
+                                    Text(shortcut.kind.rawValue + " · " + (category?.name ?? "Category unavailable") + " · " + ringgit(Int(shortcut.minor))).font(.caption)
+                                    Text(shortcut.useDefaultAccount ? (!lazyMode && shortcut.requiresDetailedReconfirmation ? "Needs reconfirmation" : "Default account") : "Manual account selection").font(.caption2).foregroundStyle(.secondary)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            } icon: { Image(systemName: category?.icon ?? "tag").foregroundStyle(PocketPalette.blue) }
+                        }.buttonStyle(.plain).accessibilityIdentifier("shortcut.manage." + shortcut.id.uuidString)
+                        Button("Edit \(shortcut.label)", systemImage: "pencil") { editing = shortcut }.labelStyle(.iconOnly).buttonStyle(.glass)
+                        Button("Delete \(shortcut.label)", systemImage: "trash") { deleting = shortcut }.labelStyle(.iconOnly).buttonStyle(.glass)
+                    }
+                }
+            }
+            .navigationTitle("Shortcuts")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Add Shortcut", systemImage: "plus") {
+                        editing = Stage1Shortcut(id: UUID(), label: "", minor: 0, kind: .expense, categoryID: categories.first(where: { $0.kind == .expense })?.id ?? UUID())
+                    }.labelStyle(.iconOnly).accessibilityIdentifier("shortcut.add")
+                }
+            }
+            .sheet(item: $editing) { draft in
+                PocketShortcutEditor(draft: draft, exists: shortcuts.contains(where: { $0.id == draft.id }), categories: categories, accounts: accounts, lazyMode: lazyMode, onSave: onSave)
+            }
+            .confirmationDialog("Delete shortcut?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { item in
+                Button("Delete Shortcut", role: .destructive) { if let problem = onDelete(item.id) { error = problem }; deleting = nil }
+                Button("Cancel", role: .cancel) { deleting = nil }
+            } message: { item in Text("Delete \(item.label)? Recorded transactions will stay in your history.") }
+            .alert("Shortcut not saved", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
+        }
+    }
+}
+
+private struct PocketShortcutEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    private enum Field: Hashable { case label, amount }
+    @FocusState private var focus: Field?
+    @State private var draft: Stage1Shortcut
+    @State private var amount: String
+    @State private var error: String?
+    let exists: Bool
+    let categories: [Stage1Category]
+    let accounts: [Stage1Account]
+    let lazyMode: Bool
+    let onSave: (Stage1Shortcut) -> String?
+
+    init(draft: Stage1Shortcut, exists: Bool, categories: [Stage1Category], accounts: [Stage1Account], lazyMode: Bool, onSave: @escaping (Stage1Shortcut) -> String?) {
+        self._draft = State(initialValue: draft)
+        self._amount = State(initialValue: draft.minor > 0 ? (Decimal(draft.minor) / 100).description : "")
+        self.exists = exists; self.categories = categories; self.accounts = accounts; self.lazyMode = lazyMode; self.onSave = onSave
+    }
+
+    private var choices: [Stage1Category] { categories.filter { $0.kind == draft.kind } }
+    private var eligible: [Stage1Account] { accounts.filter { $0.type.lowercased() != "investment" } }
+    private var validMinor: Int64? {
+        guard let value = Stage1Ledger.parseMinor(amount.trimmingCharacters(in: .whitespacesAndNewlines)), value > 0 else { return nil }
+        return value
+    }
+    private var canSave: Bool {
+        !draft.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && validMinor != nil && choices.contains(where: { $0.id == draft.categoryID }) &&
+        (!draft.useDefaultAccount || lazyMode || eligible.contains(where: { $0.id == draft.detailedDefaultID }))
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Shortcut details") {
+                    TextField("Label", text: $draft.label).focused($focus, equals: .label)
+                    TextField("Amount (MYR)", text: $amount).keyboardType(.decimalPad).focused($focus, equals: .amount)
+                    Picker("Type", selection: $draft.kind) {
+                        Text("Expense").tag(Stage1Kind.expense); Text("Income").tag(Stage1Kind.income)
+                    }.onChange(of: draft.kind) { _, _ in if !choices.contains(where: { $0.id == draft.categoryID }), let first = choices.first { draft.categoryID = first.id } }
+                    Picker("Category", selection: $draft.categoryID) {
+                        ForEach(choices) { category in Text(category.name).tag(category.id) }
+                    }
+                }
+                Section("Account") {
+                    Toggle("Use default account", isOn: $draft.useDefaultAccount)
+                    if draft.useDefaultAccount, lazyMode {
+                        Picker("Default pool", selection: Binding(get: { draft.lazyPoolTag ?? (draft.kind == .income ? "savings" : "daily_use") }, set: { draft.lazyPoolTag = $0 })) {
+                            Text("Daily Use").tag("daily_use"); Text("Savings").tag("savings"); Text("Investment").tag("investment")
+                        }
+                        Text("Lazy Mode still allocates expenses to Daily Use, with the configured Savings fallback; income goes to Savings.").font(.footnote)
+                    } else if draft.useDefaultAccount {
+                        Picker("Default account", selection: $draft.detailedDefaultID) {
+                            Text("Select account").tag(Optional<UUID>.none)
+                            ForEach(eligible) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                        if draft.requiresDetailedReconfirmation { Text("Save here to reconfirm the Detailed account.").font(.footnote) }
+                    }
+                }
+                Button("Save Shortcut") {
+                    guard let value = validMinor else { return }
+                    draft.minor = value
+                    if let problem = onSave(draft) { error = problem } else { dismiss() }
+                }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).disabled(!canSave)
+            }
+            .navigationTitle(exists ? "Edit Shortcut" : "Add Shortcut")
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) }
+                ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { focus = nil } }
+            }
+            .alert("Unable to save shortcut", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) { error = nil } } message: { Text(error ?? "") }
+        }
+    }
+}
+
+private struct PocketShortcutReview: View {
+    @Environment(\.dismiss) private var dismiss
+    let shortcut: Stage1Shortcut
+    let category: Stage1Category
+    let accounts: [Stage1Account]
+    let lazyMode: Bool
+    let onReconfirm: (UUID) -> String?
+    let onRecord: (UUID, UUID?) -> String?
+    @State private var choice: UUID?
+    @State private var pendingReconfirmation: Bool
+    @State private var confirmedID: UUID?
+    @State private var recording = false
+    @State private var entryID = UUID()
+    @State private var error: String?
+
+    init(shortcut: Stage1Shortcut, category: Stage1Category, accounts: [Stage1Account], lazyMode: Bool, onReconfirm: @escaping (UUID) -> String?, onRecord: @escaping (UUID, UUID?) -> String?) {
+        self.shortcut = shortcut; self.category = category; self.accounts = accounts; self.lazyMode = lazyMode; self.onReconfirm = onReconfirm; self.onRecord = onRecord
+        self._pendingReconfirmation = State(initialValue: shortcut.requiresDetailedReconfirmation)
+        self._confirmedID = State(initialValue: shortcut.detailedDefaultID)
+        self._choice = State(initialValue: shortcut.useDefaultAccount && shortcut.requiresDetailedReconfirmation && accounts.contains(where: { $0.id == shortcut.detailedDefaultID && $0.type.lowercased() != "investment" }) ? shortcut.detailedDefaultID : nil)
+    }
+
+    private var eligible: [Stage1Account] { accounts.filter { $0.type.lowercased() != "investment" } }
+    private var validChoice: Bool { eligible.contains(where: { $0.id == choice }) }
+    private var mayRecord: Bool {
+        if recording { return false }
+        if lazyMode { return true }
+        if shortcut.useDefaultAccount { return !pendingReconfirmation && eligible.contains(where: { $0.id == confirmedID }) }
+        return validChoice
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Review transaction") {
+                    Label(shortcut.label, systemImage: category.icon)
+                    Text(ringgit(Int(shortcut.minor))).font(.largeTitle.weight(.bold)).monospacedDigit()
+                    Text(shortcut.kind.rawValue + " · " + category.name).foregroundStyle(.secondary)
+                }
+                Section("Account") {
+                    if lazyMode {
+                        Text(shortcut.kind == .income ? "Income goes to Savings." : "Daily Use first; Savings only if fallback is enabled.")
+                    } else if shortcut.useDefaultAccount && !pendingReconfirmation {
+                        Text(accounts.first(where: { $0.id == confirmedID })?.name ?? "Default account unavailable")
+                    } else {
+                        Picker("Account", selection: $choice) {
+                            Text("Select account").tag(Optional<UUID>.none)
+                            ForEach(eligible) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                        if shortcut.useDefaultAccount && pendingReconfirmation {
+                            Text("Reconfirm the default account after switching to Detailed Mode. This step does not record a transaction.").font(.footnote)
+                            Button("Confirm Default Account") {
+                                guard let choice else { return }
+                                if let problem = onReconfirm(choice) { error = problem } else { confirmedID = choice; pendingReconfirmation = false }
+                            }.disabled(!validChoice)
+                        }
+                    }
+                }
+                Button("Record " + shortcut.kind.rawValue) {
+                    guard mayRecord else { return }
+                    recording = true
+                    if let problem = onRecord(entryID, choice) { error = problem; recording = false } else { dismiss() }
+                }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).disabled(!mayRecord)
+            }
+            .navigationTitle("Review Shortcut")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) } }
+            .alert("Unable to record shortcut", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) { error = nil } } message: { Text(error ?? "") }
+        }
     }
 }

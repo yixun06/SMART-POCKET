@@ -4,6 +4,71 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
+    func testShortcutCreationRelaunchAndLazyExpense() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2C2." + UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        let total = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        func minorBalance(_ label: String) throws -> Int64 {
+            let number = label.replacingOccurrences(of: "Total balance, RM ", with: "").replacingOccurrences(of: ",", with: "")
+            return try XCTUnwrap(Stage1Ledger.parseMinor(number))
+        }
+        let before = try minorBalance(total.label)
+        let manage = app.buttons["Manage"]
+        for _ in 0..<4 where !manage.isHittable { app.swipeUp() }
+        XCTAssertTrue(manage.isHittable)
+        manage.tap()
+        let add = app.buttons["shortcut.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.tap()
+        let label = app.textFields["Label"], amount = app.textFields["Amount (MYR)"]
+        XCTAssertTrue(label.waitForExistence(timeout: 5))
+        label.tap(); label.typeText("Coffee Habit")
+        amount.tap(); amount.typeText("3.50")
+        XCTAssertEqual(label.value as? String, "Coffee Habit")
+        XCTAssertEqual(amount.value as? String, "3.50")
+        dismissAccountEntryKeyboard(app)
+        let saveShortcut = app.buttons["Save Shortcut"]
+        for _ in 0..<4 where !saveShortcut.isHittable { app.swipeUp() }
+        XCTAssertTrue(saveShortcut.waitForExistence(timeout: 5))
+        XCTAssertTrue(saveShortcut.isEnabled)
+        saveShortcut.tap()
+        let editorClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Add Shortcut"])
+        XCTAssertEqual(XCTWaiter.wait(for: [editorClosed], timeout: 8), .completed)
+        XCTAssertTrue(app.navigationBars["Shortcuts"].waitForExistence(timeout: 5))
+        app.navigationBars["Shortcuts"].buttons["Close"].tap()
+        app.terminate(); app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        XCTAssertEqual(try minorBalance(total.label), before)
+        let shortcut = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "shortcut.home.", "Coffee Habit")).firstMatch
+        for _ in 0..<4 where !shortcut.isHittable { app.swipeUp() }
+        XCTAssertTrue(shortcut.isHittable)
+        shortcut.tap()
+        XCTAssertTrue(app.navigationBars["Review Shortcut"].waitForExistence(timeout: 5))
+        capture("38-shortcut-review")
+        let record = app.buttons["Record Expense"]
+        XCTAssertTrue(record.waitForExistence(timeout: 5))
+        XCTAssertTrue(record.isEnabled)
+        record.tap()
+        let reviewClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.navigationBars["Review Shortcut"])
+        XCTAssertEqual(XCTWaiter.wait(for: [reviewClosed], timeout: 8), .completed)
+        XCTAssertTrue(total.waitForExistence(timeout: 8))
+        XCTAssertEqual(try minorBalance(total.label), before - 350)
+        app.terminate(); app.launch()
+        XCTAssertTrue(total.waitForExistence(timeout: 15))
+        XCTAssertEqual(try minorBalance(total.label), before - 350)
+        let viewAll = app.buttons["View All"]
+        for _ in 0..<4 where !viewAll.isHittable { app.swipeUp() }
+        viewAll.tap()
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Coffee Habit")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(row.label.contains("RM 3.50"))
+        capture("39-shortcut-history")
+    }
+
+    @MainActor
     func testCustomCategoryPersistsAndCanBeUsedForExpense() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2C1." + UUID().uuidString]
