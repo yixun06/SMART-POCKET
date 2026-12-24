@@ -1137,7 +1137,7 @@ private struct PocketShortcutReview: View {
             budgetWarning = "This expense exceeds the monthly budget by \(amount)."
             showBudgetWarning = true
         } catch {
-            error = "Unable to calculate the monthly budget. No transaction was saved."
+            self.error = "Unable to calculate the monthly budget. No transaction was saved."
         }
     }
     private func confirmDefault() {
