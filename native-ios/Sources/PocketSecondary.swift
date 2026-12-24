@@ -359,6 +359,7 @@ struct PocketAccountsScreen: View {
 private struct SecondarySheet<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
+    var onKeyboardDone: (() -> Void)? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -373,7 +374,10 @@ private struct SecondarySheet<Content: View>: View {
                     }
                     ToolbarItemGroup(placement: .keyboard) {
                         Spacer()
-                        Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                        Button("Done") {
+                            if let onKeyboardDone { onKeyboardDone() }
+                            else { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                        }
                     }
                 }
         }
@@ -391,6 +395,8 @@ private struct SecondaryAccountEditor: View {
     @State private var showingAdjustment = false
     @State private var showingInvestment = false
     @State private var amount = ""
+    private enum Field: Hashable { case name, balance }
+    @FocusState private var focusedField: Field?
     private let providers = ["Maybank", "CIMB Bank", "Public Bank", "RHB Bank", "Hong Leong Bank", "AmBank", "Bank Islam", "OCBC Bank"]
     private var candidates: [String] {
         switch account.type {
@@ -401,7 +407,7 @@ private struct SecondaryAccountEditor: View {
         }
     }
     var body: some View {
-        SecondarySheet(title: exists ? "Edit Account" : "Add Account") {
+        SecondarySheet(title: exists ? "Edit Account" : "Add Account", onKeyboardDone: { focusedField = nil }) {
             Form {
                 Picker("Type", selection: $account.type) {
                     ForEach(SecondaryPalette.types, id: \.self) { Text($0) }
@@ -411,9 +417,12 @@ private struct SecondaryAccountEditor: View {
                 }
                 Section("Account Details") {
                     TextField("Account Name", text: $account.name)
+                        .focused($focusedField, equals: .name)
+                        .onSubmit { focusedField = nil }
                     HStack {
                         Text(currency).foregroundStyle(.secondary)
                         TextField("Balance", text: $amount).keyboardType(.decimalPad).monospacedDigit().disabled(exists)
+                            .focused($focusedField, equals: .balance)
                     }.font(.title3.weight(.semibold))
                     if exists, account.type.lowercased() == "investment", onInvestment != nil { Button("Update Value") { showingInvestment = true } }
                     if exists, onAdjust != nil { Button("Adjust Balance") { showingAdjustment = true } }

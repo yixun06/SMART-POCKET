@@ -300,10 +300,16 @@ final class PreviewUITests: XCTestCase {
         let accountName = app.textFields["Account Name"]
         XCTAssertTrue(accountName.waitForExistence(timeout: 5))
         accountName.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         capture("31-account-keyboard")
         app.toolbars.buttons["Done"].tap()
-        for _ in 0..<4 where !app.buttons["Save Account"].isHittable { app.swipeUp() }
-        XCTAssertFalse(app.buttons["Save Account"].isEnabled)
+        let keyboardClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [keyboardClosed], timeout: 5), .completed, "Done must dismiss the Account Name keyboard")
+        let saveAccount = app.buttons["Save Account"]
+        for _ in 0..<4 where !saveAccount.isHittable { app.swipeUp() }
+        XCTAssertTrue(saveAccount.waitForExistence(timeout: 5))
+        XCTAssertFalse(saveAccount.isEnabled)
         app.navigationBars["Add Account"].buttons["Close"].tap()
         let existing = app.staticTexts["Maybank Savings"]
         if !existing.isHittable { app.scrollViews.firstMatch.swipeUp() }
