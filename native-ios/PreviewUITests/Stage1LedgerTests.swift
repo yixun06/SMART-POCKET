@@ -1,6 +1,181 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+
+    func testFlutterMigrationClassifiesInvestmentOnceAndPausesImportedRecurring() throws {
+        let stamp: [String: Any] = ["__ts": 1798070400000]
+        func row(_ id: String, _ data: [String: Any]) -> [String: Any] { ["id": id, "data": data] }
+        var collections: [String: [[String: Any]]] = [:]
+        for name in ["accounts", "transactions", "categories", "budgets", "shortcuts", "asset_profiles",
+                     "investment_pnl_logs", "recurring", "recurring_plans", "recurring_executions", "system_notifications"] {
+            collections[name] = []
+        }
+        collections["accounts"] = [
+            row("cash", ["name": "Cash", "type": "cash", "tag": "daily_use", "is_liquid": true, "balance": 16.50]),
+            row("fund", ["name": "Investment", "type": "investment", "tag": "investment", "is_liquid": false, "balance": 110])
+        ]
+        collections["categories"] = [row("food", ["name": "Food", "type": "expense"])]
+        collections["transactions"] = [
+            row("pnl-adjustment", ["type": "adjustment", "amount": 10, "account_id": "fund", "splits": ["fund": 10], "datetime": stamp]),
+            row("rtx_1798070400000_planA", ["type": "expense", "amount": 3.50, "account_id": "cash", "category_id": "food",
+                                          "source": "recurring", "datetime": stamp])
+        ]
+        collections["investment_pnl_logs"] = [row("logA", ["account_id": "fund", "old_balance": 100, "new_balance": 110,
+            "diff": 10, "pnl_type": "profit", "created_at": stamp])]
+        collections["recurring_plans"] = [row("planA", ["type": "expense", "label": "Coffee", "amount": 3.50,
+            "accountId": "cash", "categoryId": "food", "intervalDays": 1, "startDate": stamp,
+            "endDate": ["__ts": 1798329600000], "nextRunAt": ["__ts": 1798156800000], "active": true, "version": 1])]
+        collections["recurring_executions"] = [row("planA_2026-12-24_v1", ["planId": "planA", "date": stamp, "status": "success"])]
+        let source: [String: Any] = ["schema_version": 2, "exported_at": "2026-12-24T12:00:00Z",
+            "uid": "synthetic", "user": ["settings": ["app_mode": "detailed"]], "collections": collections]
+        let bytes = try JSONSerialization.data(withJSONObject: source)
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var ledger = try Stage1FlutterMigration.prepare(bytes, sourceTimeZone: utc).ledger
+        let ids = try XCTUnwrap(ledger.flutterMigrationArchive?.sourceIDs)
+        let cash = try XCTUnwrap(ids["accounts"]?["cash"])
+        let fund = try XCTUnwrap(ids["accounts"]?["fund"])
+        XCTAssertEqual(try ledger.balances(), [cash: 1650, fund: 11000])
+        XCTAssertEqual(ledger.accounts.first(where: { $0.id == fund })?.openingMinor, 10000)
+        XCTAssertEqual(ledger.entries.filter { $0.kind == .investment }.map(\.minor), [1000])
+        XCTAssertEqual(ledger.entries.count, 2) // no extra event for mirrored P/L log
+        XCTAssertEqual(ledger.recurringPlans?.first?.active, false)
+        XCTAssertEqual(ledger.recurringReceipts?.first?.succeeded, true)
+        XCTAssertEqual(try ledger.runDueRecurrences(now: Date(timeIntervalSince1970: 1798156800)).posted, 0)
+        XCTAssertEqual(try ledger.balances(), [cash: 1650, fund: 11000])
+
+        // Lost-response or duplicate history cannot be silently repaired.
+        var bad = source, changed = collections
+        changed["recurring_executions"] = []
+        bad["collections"] = changed
+        XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad), sourceTimeZone: utc))
+        changed = collections
+        changed["investment_pnl_logs"]?[0]["data"] = ["account_id": "fund", "old_balance": 100, "new_balance": 111,
+            "diff": 11, "pnl_type": "profit", "created_at": stamp]
+        bad["collections"] = changed
+        XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad), sourceTimeZone: utc))
+    }
+
+    func testFlutterSchemaV2CoreMigrationReconcilesCurrentBalancesExactly() throws {
+        let timestamp: [String: Any] = ["__ts": 1798070400000]
+        func row(_ id: String, _ data: [String: Any]) -> [String: Any] { ["id": id, "data": data] }
+        var collections: [String: [[String: Any]]] = [:]
+        for name in ["accounts", "transactions", "categories", "budgets", "shortcuts", "asset_profiles",
+                     "investment_pnl_logs", "recurring", "recurring_plans", "recurring_executions", "system_notifications"] {
+            collections[name] = []
+        }
+        collections["accounts"] = [
+            row("cash", ["name": "Cash", "type": "cash", "tag": "daily_use", "is_liquid": true, "balance": 19.50]),
+            row("saving", ["name": "Savings", "type": "bank", "tag": "savings", "is_liquid": true, "balance": 37.50])
+        ]
+        collections["categories"] = [
+            row("food", ["name": "Food", "type": "expense"]),
+            row("salary", ["name": "Salary", "type": "income"])
+        ]
+        collections["transactions"] = [
+            row("expense-1", ["type": "expense", "amount": 5.50, "account_id": "cash",
+                              "category_id": "food", "datetime": timestamp, "splits": ["cash": 3.00, "saving": 2.50]]),
+            row("transfer-1", ["type": "transfer", "amount": 5.00, "account_id": "cash", "to_account_id": "saving", "datetime": timestamp]),
+            row("income-1", ["type": "income", "amount": 5.00, "account_id": "saving", "category_id": "salary", "datetime": timestamp]),
+            row("adjustment-1", ["type": "adjustment", "amount": -2.50, "account_id": "cash",
+                                 "splits": ["cash": -2.50], "datetime": timestamp])
+        ]
+        collections["budgets"] = [row("2026-12", ["month": "2026-12", "amount": 200])]
+        collections["shortcuts"] = [row("coffee", ["type": "expense", "label": "Coffee", "amount": 3.50, "category_id": "food", "use_default_account": false])]
+        let source: [String: Any] = ["schema_version": 2, "exported_at": "2026-12-24T12:00:00Z",
+            "uid": "synthetic-test", "user": ["settings": ["app_mode": "lazy", "lazy_allow_savings_fallback": true]],
+            "collections": collections]
+        let bytes = try JSONSerialization.data(withJSONObject: source, options: [.sortedKeys])
+        let migrated = try Stage1FlutterMigration.prepare(bytes)
+        let archive = try XCTUnwrap(migrated.ledger.flutterMigrationArchive)
+        let cash = try XCTUnwrap(archive.sourceIDs["accounts"]?["cash"])
+        let saving = try XCTUnwrap(archive.sourceIDs["accounts"]?["saving"])
+        XCTAssertEqual(archive.sourceJSON, bytes)
+        XCTAssertEqual(archive.counts["transactions"], 4)
+        XCTAssertEqual(migrated.ledger.accounts.first(where: { $0.id == cash })?.openingMinor, 3000)
+        XCTAssertEqual(migrated.ledger.accounts.first(where: { $0.id == saving })?.openingMinor, 3000)
+        XCTAssertEqual(try migrated.ledger.balances(), [cash: 1950, saving: 3750])
+        XCTAssertEqual(migrated.ledger.monthlyBudgets?["2026-12"], 20000)
+        XCTAssertEqual(migrated.ledger.shortcuts?.first?.minor, 350)
+        XCTAssertEqual(try Stage1NativeBackup.decode(migrated.encoded()), migrated)
+
+        // Never silently discard ambiguous financial histories.
+        var bad = source
+        var altered = collections
+        altered["recurring_executions"] = [row("unknown", ["status": "success"])]
+        bad["collections"] = altered
+        XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad)))
+        altered = collections
+        altered["accounts"]?[0]["data"] = ["name": "Cash", "type": "cash", "tag": "daily_use", "is_liquid": true, "balance": 19.503]
+        bad["collections"] = altered
+        XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad)))
+    }
+
+
+    func testNativeBackupRoundTripAndRestoreRecoveryBytes() throws {
+        let suite = "NativeBackup." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = UUID(), b = UUID()
+        var state = Stage1Ledger(accounts: [
+            .init(id: a, name: "Cash", liquid: true, openingMinor: 2000),
+            .init(id: b, name: "Savings", liquid: true, openingMinor: 3000)], entries: [])
+        try state.initializeCategories(); try state.initializeShortcuts()
+        try state.initializeBudgets(); try state.initializeRecurrences()
+        let food = try XCTUnwrap(state.categories?.first(where: { $0.name == "Food" && $0.kind == .expense }))
+        let date = try XCTUnwrap(Stage1Ledger.recurringDate("2026-12-24"))
+        try state.setBudget(1200, month: date)
+        try state.upsert(.init(id: UUID(), title: "Groceries", minor: 350, kind: .expense,
+                               accountID: a, targetID: nil, category: food.name, date: date, categoryID: food.id))
+        let plan = Stage1RecurringPlan(id: UUID(), label: "Recurring Transfer", minor: 200, kind: .transfer,
+            accountID: a, targetID: b, intervalDays: 1, startDay: "2026-12-24", endDay: "2026-12-24", nextDay: "2026-12-24")
+        try state.saveRecurringPlan(plan, now: date)
+        XCTAssertEqual(try state.runDueRecurrences(now: date).posted, 1)
+        let backup = Stage1NativeBackup(ledger: state, exportedAt: date)
+        let decoded = try Stage1NativeBackup.decode(backup.encoded())
+        XCTAssertEqual(decoded, backup)
+        XCTAssertEqual(try decoded.preview().accountCount, 2)
+        XCTAssertEqual(try decoded.preview().transactionCount, 2)
+        XCTAssertEqual(try decoded.preview().totalMinor, 4650)
+        var changed = state
+        try changed.upsert(.init(id: UUID(), title: "Another expense", minor: 100, kind: .expense,
+                                  accountID: a, targetID: nil, category: food.name, date: date, categoryID: food.id))
+        let store = Stage1Store(defaults: defaults)
+        try store.save(changed)
+        let previousBytes = try XCTUnwrap(defaults.data(forKey: Stage1Store.key))
+        XCTAssertThrowsError(try store.restoreNativeBackup(decoded, replacing: state))
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.key), previousBytes)
+        XCTAssertNil(defaults.data(forKey: Stage1Store.preRestoreRecoveryKey))
+        XCTAssertEqual(try store.restoreNativeBackup(decoded, replacing: changed), state)
+        XCTAssertEqual(try store.load(), state)
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.preRestoreRecoveryKey), previousBytes)
+        var reopened = try store.load()
+        XCTAssertEqual(try reopened.runDueRecurrences(now: date).posted, 0)
+        XCTAssertEqual(try reopened.balances(), try state.balances())
+    }
+
+    func testNativeBackupRejectsInvalidFormatDuplicateIDsAndDanglingReferences() throws {
+        let account = UUID()
+        var state = Stage1Ledger(accounts: [.init(id: account, name: "Cash", liquid: true, openingMinor: 1000)], entries: [])
+        try state.initializeCategories(); try state.initializeShortcuts()
+        try state.initializeBudgets(); try state.initializeRecurrences()
+        let cat = try XCTUnwrap(state.categories?.first(where: { $0.kind == .expense }))
+        let entry = Stage1Entry(id: UUID(), title: "Expense", minor: 100, kind: .expense,
+                               accountID: account, targetID: nil, category: cat.name, date: .now, categoryID: cat.id)
+        try state.upsert(entry)
+        var backup = Stage1NativeBackup(ledger: state)
+        backup.schemaVersion = 999
+        XCTAssertThrowsError(try Stage1NativeBackup.decode(JSONEncoder().encode(backup)))
+        backup.schemaVersion = Stage1NativeBackup.version
+        backup.ledger.entries.append(entry)
+        XCTAssertThrowsError(try backup.encoded())
+        backup.ledger = state
+        backup.ledger.entries[0].accountID = UUID()
+        XCTAssertThrowsError(try Stage1NativeBackup.decode(JSONEncoder().encode(backup)))
+        XCTAssertThrowsError(try Stage1NativeBackup.decode(Data("not JSON".utf8)))
+        XCTAssertThrowsError(try Stage1NativeBackup.decode(Data()))
+    }
+
+
     func testRecurringV7MigrationPostingRelaunchAndFutureEdit() throws {
         let suite = "Stage2E." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

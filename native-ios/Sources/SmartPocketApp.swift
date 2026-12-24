@@ -327,6 +327,21 @@ struct PocketTabs: View {
         }
     }
 
+    private func nativeBackupSnapshot() -> Stage1Ledger? {
+        guard storageError == nil else { return nil }
+        return ledger
+    }
+    private func restoreNativeBackup(_ backup: Stage1NativeBackup, _ expected: Stage1Ledger) -> String? {
+        guard storageError == nil, let current = ledger, current == expected else {
+            return "Your ledger changed after preview. Select the backup again."
+        }
+        do {
+            let restored = try Stage1Store(defaults: ledgerDefaults).restoreNativeBackup(backup, replacing: expected)
+            ledger = restored
+            return nil
+        } catch { return "The backup could not be restored. Your existing ledger was preserved." }
+    }
+
     private var settingsScreen: some View {
         PocketSettingsScreen(
             onDarkMode: { isDark = $0 },
@@ -345,7 +360,9 @@ struct PocketTabs: View {
             onRecurringSave: saveRecurring,
             onRecurringActive: setRecurringActive,
             onRecurringDelete: removeRecurring,
-            onRecurringRun: runRecurring
+            onRecurringRun: runRecurring,
+            onBackupSnapshot: nativeBackupSnapshot,
+            onBackupRestore: restoreNativeBackup
         )
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 // Stage 1 domain core. Balances are opening balances plus ledger effects, never both
 // a mutable current balance and the same transaction effects.
@@ -128,6 +129,8 @@ struct Stage1Ledger: Codable, Equatable {
     // nil is a pre-recurring snapshot; empty arrays mean explicitly initialized.
     var recurringPlans: [Stage1RecurringPlan]? = nil
     var recurringReceipts: [Stage1RecurringReceipt]? = nil
+    // Original source and identity map, retained for audited local migration.
+    var flutterMigrationArchive: Stage1FlutterMigrationArchive? = nil
 
     static func recurringDay(_ date: Date, calendar: Calendar = Calendar(identifier: .gregorian)) -> String {
         let c = calendar.dateComponents([.year, .month, .day], from: date)
@@ -922,5 +925,460 @@ struct Stage1Store {
         }
         let data = try JSONEncoder().encode(state)
         defaults.set(data, forKey: Self.key)
+    }
+}
+
+// Native file backups contain only the local ledger. They never contain
+// Firebase authentication, account secrets, or a live backend connection.
+struct Stage1NativeBackup: Codable, Equatable {
+    static let formatIdentifier = "smart-pocket-native-backup"
+    static let version = 1
+    static let maximumBytes = 32 * 1024 * 1024
+    var format: String
+    var schemaVersion: Int
+    var exportedAt: Date
+    var ledger: Stage1Ledger
+
+    init(ledger: Stage1Ledger, exportedAt: Date = .now) {
+        self.format = Self.formatIdentifier
+        self.schemaVersion = Self.version
+        self.exportedAt = exportedAt
+        self.ledger = ledger
+    }
+
+    func validated() throws -> Stage1NativeBackup {
+        guard format == Self.formatIdentifier, schemaVersion == Self.version,
+              exportedAt.timeIntervalSinceReferenceDate.isFinite,
+              ledger.categories != nil, ledger.shortcuts != nil,
+              ledger.monthlyBudgets != nil, ledger.recurringPlans != nil,
+              ledger.recurringReceipts != nil,
+              Set(ledger.entries.map(\.id)).count == ledger.entries.count,
+              ledger.entries.allSatisfy({ entry in
+                  entry.date.timeIntervalSinceReferenceDate.isFinite &&
+                  (entry.kind == .transfer || entry.targetID == nil)
+              }) else {
+            throw Stage1Error.corruptData
+        }
+        try ledger.validateCategories()
+        try ledger.validateShortcuts()
+        try ledger.validateBudgets()
+        try ledger.validateRecurrences()
+        _ = try ledger.balances()
+        return self
+    }
+
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(validated())
+        guard data.count <= Self.maximumBytes else { throw Stage1Error.corruptData }
+        return data
+    }
+
+    static func decode(_ bytes: Data) throws -> Stage1NativeBackup {
+        guard !bytes.isEmpty, bytes.count <= maximumBytes else { throw Stage1Error.corruptData }
+        return try JSONDecoder().decode(Self.self, from: bytes).validated()
+    }
+
+    func preview() throws -> Stage1BackupPreview {
+        let checked = try validated()
+        let balances = try checked.ledger.balances()
+        var total: Int64 = 0
+        for value in balances.values {
+            let (next, overflow) = total.addingReportingOverflow(value)
+            guard !overflow else { throw Stage1Error.overflow }
+            total = next
+        }
+        return Stage1BackupPreview(accountCount: checked.ledger.accounts.count,
+                                   transactionCount: checked.ledger.entries.count,
+                                   totalMinor: total,
+                                   exportedAt: checked.exportedAt)
+    }
+}
+
+struct Stage1BackupPreview: Equatable {
+    let accountCount: Int
+    let transactionCount: Int
+    let totalMinor: Int64
+    let exportedAt: Date
+}
+
+extension Stage1Store {
+    static let preRestoreRecoveryKey = "smart-pocket-native-pre-restore-recovery-v1"
+
+    // Call only after the caller previews the candidate and confirms replacing
+    // the current snapshot. The exact previous bytes remain available even
+    // after relaunch. A stale confirmation cannot replace a newer ledger.
+    func restoreNativeBackup(_ backup: Stage1NativeBackup, replacing expected: Stage1Ledger) throws -> Stage1Ledger {
+        let candidate = try backup.validated().ledger
+        guard let currentBytes = defaults.data(forKey: Self.key),
+              let current = try? JSONDecoder().decode(Stage1Ledger.self, from: currentBytes),
+              current == expected else { throw Stage1Error.corruptData }
+        _ = try Stage1NativeBackup(ledger: current).validated()
+        let candidateBytes = try JSONEncoder().encode(candidate)
+        defaults.set(currentBytes, forKey: Self.preRestoreRecoveryKey)
+        defaults.set(candidateBytes, forKey: Self.key)
+        return candidate
+    }
+}
+
+// Local-only reader for the original Flutter BackupService schema v2.
+// The raw source and crosswalk are retained in the migrated snapshot. This
+// converter explicitly rejects ambiguous financial history and unsupported
+// legacy records; it never silently drops records or writes to Firebase.
+struct Stage1FlutterMigrationArchive: Codable, Equatable {
+    var sourceJSON: Data
+    var sourceIDs: [String: [String: UUID]]
+    var counts: [String: Int]
+}
+
+enum Stage1FlutterMigrationError: Error, Equatable {
+    case invalid(String)
+    case unsupported(String)
+}
+
+struct Stage1FlutterMigration {
+    private struct Row {
+        let id: String
+        let data: [String: Any]
+    }
+
+    private static func rows(_ name: String, in collections: [String: Any]) throws -> [Row] {
+        guard let list = collections[name] as? [[String: Any]] else { throw Stage1FlutterMigrationError.invalid(name) }
+        var ids = Set<String>()
+        return try list.map { item in
+            guard let id = item["id"] as? String, !id.isEmpty, ids.insert(id).inserted,
+                  let data = item["data"] as? [String: Any],
+                  (data["_id"] as? String).map({ $0 == id }) ?? true else { throw Stage1FlutterMigrationError.invalid(name + " identity") }
+            return Row(id: id, data: data)
+        }
+    }
+
+    private static func string(_ data: [String: Any], _ field: String) throws -> String {
+        guard let value = data[field] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Stage1FlutterMigrationError.invalid(field)
+        }
+        return value
+    }
+
+    private static func money(_ value: Any?, _ field: String) throws -> Int64 {
+        // Permit only insignificant floating point representation noise from
+        // historical Dart doubles; a genuine fraction of a cent is rejected.
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              var decimal = Decimal(string: number.stringValue, locale: Locale(identifier: "en_US_POSIX")) else {
+            throw Stage1FlutterMigrationError.invalid(field)
+        }
+        decimal *= 100
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &decimal, 0, .plain)
+        guard abs(decimal - rounded) <= Decimal(string: "0.000001")!,
+              rounded >= Decimal(Int64.min), rounded <= Decimal(Int64.max) else {
+            throw Stage1FlutterMigrationError.invalid(field + " is not an exact cent amount")
+        }
+        return NSDecimalNumber(decimal: rounded).int64Value
+    }
+
+    private static func date(_ value: Any?, _ field: String) throws -> Date {
+        if let stamp = value as? [String: Any], let ms = stamp["__ts"] as? NSNumber,
+           CFGetTypeID(ms) != CFBooleanGetTypeID(), ms.doubleValue.isFinite,
+           abs(ms.doubleValue) <= 253_402_300_799_999 {
+            return Date(timeIntervalSince1970: ms.doubleValue / 1000)
+        }
+        if let raw = value as? String {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let parsed = iso.date(from: raw) { return parsed }
+            iso.formatOptions = [.withInternetDateTime]
+            if let parsed = iso.date(from: raw) { return parsed }
+        }
+        throw Stage1FlutterMigrationError.invalid(field)
+    }
+
+    private static func kind(_ value: String) throws -> Stage1Kind {
+        switch value {
+        case "expense": return .expense
+        case "income": return .income
+        case "transfer": return .transfer
+        case "adjustment": return .adjustment
+        default: throw Stage1FlutterMigrationError.unsupported("transaction type " + value)
+        }
+    }
+
+    static func prepare(_ bytes: Data, sourceTimeZone: TimeZone = .current) throws -> Stage1NativeBackup {
+        guard !bytes.isEmpty, bytes.count <= Stage1NativeBackup.maximumBytes,
+              let root = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              root["schema_version"] as? Int == 2,
+              let collections = root["collections"] as? [String: Any],
+              let user = root["user"] as? [String: Any],
+              let settings = user["settings"] as? [String: Any] else {
+            throw Stage1FlutterMigrationError.invalid("Flutter schema v2")
+        }
+
+        let names = ["accounts", "transactions", "categories", "budgets", "shortcuts", "asset_profiles",
+                     "investment_pnl_logs", "recurring", "recurring_plans", "recurring_executions", "system_notifications"]
+        guard Set(collections.keys) == Set(names) else { throw Stage1FlutterMigrationError.unsupported("unknown or missing collection") }
+        var docs: [String: [Row]] = [:], ids: [String: [String: UUID]] = [:], counts: [String: Int] = [:]
+        for name in names {
+            let list = try rows(name, in: collections)
+            docs[name] = list; counts[name] = list.count
+            var map: [String: UUID] = [:], used = Set<UUID>()
+            for row in list {
+                let id = UUID(uuidString: row.id) ?? UUID()
+                guard used.insert(id).inserted else { throw Stage1FlutterMigrationError.invalid("colliding source IDs") }
+                map[row.id] = id
+            }
+            ids[name] = map
+        }
+        // No active writer for the legacy recurring collection exists in the
+        // reviewed Flutter source. Reject nonempty legacy data without guessing.
+        guard (docs["recurring"] ?? []).isEmpty else {
+            throw Stage1FlutterMigrationError.unsupported("legacy recurring collection")
+        }
+        var sourceCalendar = Calendar(identifier: .gregorian)
+        sourceCalendar.timeZone = sourceTimeZone
+        func sourceDay(_ date: Date) -> String {
+            Stage1Ledger.recurringDay(date, calendar: sourceCalendar)
+        }
+        func integer(_ value: Any?, _ field: String) throws -> Int {
+            guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  let exact = Int(n.stringValue), exact > 0 else { throw Stage1FlutterMigrationError.invalid(field) }
+            return exact
+        }
+
+        func mapped(_ name: String, _ id: String) throws -> UUID {
+            guard let result = ids[name]?[id] else { throw Stage1FlutterMigrationError.invalid("missing " + name + " reference") }
+            return result
+        }
+        let mode = try string(settings, "app_mode")
+        guard ["lazy", "detailed"].contains(mode) else { throw Stage1FlutterMigrationError.invalid("app_mode") }
+        var ledger = Stage1Ledger(accounts: [], entries: [])
+        ledger.lazyMode = mode == "lazy"
+        ledger.allowSavingsFallback = settings["lazy_allow_savings_fallback"] as? Bool ?? false
+
+        var current: [UUID: Int64] = [:]
+        for row in docs["accounts"] ?? [] {
+            let d = row.data, id = try mapped("accounts", row.id)
+            let name = try string(d, "name"), type = try string(d, "type").lowercased()
+            let tag = try string(d, "tag")
+            let bucket: String
+            switch tag {
+            case "daily_use": bucket = "Daily Use"
+            case "savings": bucket = "Savings"
+            case "investment": bucket = "Investment"
+            default: throw Stage1FlutterMigrationError.unsupported("account tag " + tag)
+            }
+            let investment = type == "investment" || (d["kind"] as? String) == "investment"
+            guard let liquid = d["is_liquid"] as? Bool, !investment || !liquid else {
+                throw Stage1FlutterMigrationError.invalid("account liquidation flag")
+            }
+            let value = try money(d["balance"], "account balance")
+            var account = Stage1Account(id: id, name: name, liquid: liquid, openingMinor: 0,
+                provider: d["provider"] as? String ?? name, type: investment ? "Investment" : type.capitalized, bucket: bucket)
+            account.isPrimary = d["is_primary"] as? Bool
+            if let created = d["created_at"], !(created is NSNull) { account.createdAt = try date(created, "account created_at") }
+            current[id] = value
+            ledger.accounts.append(account)
+        }
+
+        var categories: [Stage1Category] = []
+        for row in docs["categories"] ?? [] {
+            let d = row.data
+            let k = try kind(string(d, "type"))
+            guard k == .expense || k == .income else { throw Stage1FlutterMigrationError.invalid("category type") }
+            categories.append(.init(id: try mapped("categories", row.id), name: try string(d, "name"), kind: k, icon: "tag"))
+        }
+        ledger.categories = categories
+
+        for row in docs["transactions"] ?? [] {
+            let d = row.data, k = try kind(string(d, "type"))
+            let accountID = try mapped("accounts", string(d, "account_id"))
+            let amount = try money(d["amount"], "transaction amount")
+            let day = try date(d["datetime"], "transaction datetime")
+            let source = d["source"] as? String
+            let note = (d["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var entry = Stage1Entry(id: try mapped("transactions", row.id), title: note.flatMap { $0.isEmpty ? nil : $0 } ?? k.rawValue,
+                                   minor: amount, kind: k, accountID: accountID, targetID: nil, category: nil, date: day, source: source)
+            if k == .transfer {
+                entry.targetID = try mapped("accounts", string(d, "to_account_id"))
+            } else if k == .expense || k == .income {
+                let categoryID = try mapped("categories", string(d, "category_id"))
+                guard let cat = categories.first(where: { $0.id == categoryID && $0.kind == k }) else {
+                    throw Stage1FlutterMigrationError.invalid("category type conflict")
+                }
+                entry.categoryID = categoryID; entry.category = cat.name
+                if let split = (d["splits"] ?? d["split_details"]) as? [String: Any], !split.isEmpty {
+                    var parts: [Stage1Split] = []
+                    for key in split.keys.sorted() {
+                        let id = try mapped("accounts", key)
+                        let minor = try money(split[key], "split amount")
+                        parts.append(.init(accountID: id, minor: minor))
+                    }
+                    // Legacy transaction account ID must actually be part of the split.
+                    guard let first = parts.firstIndex(where: { $0.accountID == accountID }) else {
+                        throw Stage1FlutterMigrationError.invalid("split source account")
+                    }
+                    if first != 0 { parts.swapAt(0, first) }
+                    entry.splits = parts
+                }
+            } else if k == .adjustment {
+                // Flutter stores a signed adjustment diff; the one-account
+                // split is redundant, not an additional expense.
+                if let split = (d["splits"] ?? d["split_details"]) as? [String: Any], !split.isEmpty {
+                    let rawAccount = try string(d, "account_id")
+                    guard split.count == 1, try money(split[rawAccount], "adjustment split") == amount else {
+                        throw Stage1FlutterMigrationError.invalid("adjustment split")
+                    }
+                }
+            }
+            ledger.entries.append(entry)
+        }
+        // Investment logs mirror adjustment transactions in Flutter. Classify
+        // their uniquely matching transactions as P/L; do not post the logs again.
+        var claimedInvestmentEntries = Set<UUID>()
+        for row in docs["investment_pnl_logs"] ?? [] {
+            let d = row.data
+            let account = try mapped("accounts", string(d, "account_id"))
+            guard ledger.accounts.contains(where: { $0.id == account && $0.type.lowercased() == "investment" }) else {
+                throw Stage1FlutterMigrationError.invalid("P/L account")
+            }
+            let before = try money(d["old_balance"], "P/L old balance")
+            let after = try money(d["new_balance"], "P/L new balance")
+            let (signed, overflow) = after.subtractingReportingOverflow(before)
+            guard !overflow, signed != 0, signed != Int64.min else { throw Stage1FlutterMigrationError.invalid("P/L delta") }
+            let stated = try money(d["diff"], "P/L log diff")
+            guard stated != Int64.min, abs(stated) == abs(signed),
+                  (d["pnl_type"] as? String) == (signed > 0 ? "profit" : "loss") else {
+                throw Stage1FlutterMigrationError.invalid("P/L sign")
+            }
+            let time = try date(d["eventAt"] ?? d["created_at"], "P/L date")
+            let candidates = ledger.entries.indices.filter { index in
+                let entry = ledger.entries[index]
+                return entry.kind == .adjustment && entry.accountID == account && entry.minor == signed &&
+                    abs(entry.date.timeIntervalSince(time)) <= 120 && !claimedInvestmentEntries.contains(entry.id)
+            }
+            guard candidates.count == 1, let index = candidates.first else {
+                throw Stage1FlutterMigrationError.unsupported("P/L log has no unique matching adjustment")
+            }
+            ledger.entries[index].kind = .investment
+            claimedInvestmentEntries.insert(ledger.entries[index].id)
+        }
+
+        // Balance source is current, not opening. Reconstruct opening once
+        // from the complete signed transaction effects, then verify exact match.
+        let effects = try ledger.balances()
+        for i in ledger.accounts.indices {
+            let id = ledger.accounts[i].id
+            guard let balance = current[id], let effect = effects[id] else {
+                throw Stage1FlutterMigrationError.invalid("account totals")
+            }
+            let (opening, overflow) = balance.subtractingReportingOverflow(effect)
+            guard !overflow, opening >= 0 else {
+                throw Stage1FlutterMigrationError.invalid("unreconciled opening balance")
+            }
+            ledger.accounts[i].openingMinor = opening
+        }
+        guard try ledger.balances() == current else { throw Stage1FlutterMigrationError.invalid("balance reconciliation") }
+
+        var budgets: [String: Int64] = [:]
+        for row in docs["budgets"] ?? [] {
+            let key = row.data["month"] as? String ?? row.id
+            guard key == row.id, budgets[key] == nil else { throw Stage1FlutterMigrationError.invalid("budget month") }
+            let minor = try money(row.data["amount"], "budget amount")
+            if minor > 0 { budgets[key] = minor }
+            else if minor < 0 { throw Stage1FlutterMigrationError.invalid("budget amount") }
+        }
+        ledger.monthlyBudgets = budgets
+
+        var shortcuts: [Stage1Shortcut] = []
+        for row in docs["shortcuts"] ?? [] {
+            let d = row.data, k = try kind(string(d, "type"))
+            let useDefault = d["use_default_account"] as? Bool ?? true
+            let categoryID = try mapped("categories", string(d, "category_id"))
+            var shortcut = Stage1Shortcut(id: try mapped("shortcuts", row.id), label: try string(d, "label"),
+                minor: try money(d["amount"], "shortcut amount"), kind: k, categoryID: categoryID, useDefaultAccount: useDefault)
+            if useDefault {
+                let raw = (d["detailed_default_account_id"] as? String) ?? (d["default_account_id"] as? String)
+                if let raw, !raw.isEmpty { shortcut.detailedDefaultID = try mapped("accounts", raw) }
+                shortcut.lazyPoolTag = d["default_pool_tag"] as? String
+                if ledger.lazyMode == true && shortcut.lazyPoolTag == nil {
+                    shortcut.lazyPoolTag = k == .income ? "savings" : "daily_use"
+                }
+                shortcut.requiresDetailedReconfirmation = (d["require_detailed_reconfirm"] as? Bool ?? false) || shortcut.detailedDefaultID == nil
+            }
+            shortcuts.append(shortcut)
+        }
+        ledger.shortcuts = shortcuts
+        // Preserve plans, dates and execution receipts. Imported schedules are
+        // always paused until explicitly resumed in the native app; restoring
+        // a file must never itself run automatic debits.
+        var plans: [Stage1RecurringPlan] = []
+        for row in docs["recurring_plans"] ?? [] {
+            let d = row.data, k = try kind(string(d, "type"))
+            guard [.expense, .income, .transfer].contains(k) else { throw Stage1FlutterMigrationError.invalid("recurring type") }
+            let account = try mapped("accounts", string(d, "accountId"))
+            let target: UUID? = k == .transfer ? try mapped("accounts", string(d, "toAccountId")) : nil
+            let category: UUID? = k != .transfer ? try mapped("categories", string(d, "categoryId")) : nil
+            let start = sourceDay(try date(d["startDate"], "plan start"))
+            let end = sourceDay(try date(d["endDate"], "plan end"))
+            let next = sourceDay(try date(d["nextRunAt"], "plan next run"))
+            let plan = Stage1RecurringPlan(id: try mapped("recurring_plans", row.id), label: try string(d, "label"),
+                minor: try money(d["amount"], "plan amount"), kind: k, accountID: account, targetID: target,
+                categoryID: category, note: d["note"] as? String, intervalDays: try integer(d["intervalDays"], "plan interval"),
+                startDay: start, endDay: end, nextDay: next, active: false, version: try integer(d["version"], "plan version"))
+            plans.append(plan)
+        }
+        ledger.recurringPlans = plans
+        var receipts: [Stage1RecurringReceipt] = [], seenDays = Set<String>(), matchedEntries = Set<UUID>()
+        for row in docs["recurring_executions"] ?? [] {
+            let d = row.data, rawPlan = try string(d, "planId")
+            let day = sourceDay(try date(d["date"], "receipt date"))
+            // The original writer uses planId_YYYY-MM-DD_vN as the key.
+            let prefix = rawPlan + "_" + day + "_v"
+            guard row.id.hasPrefix(prefix), let version = Int(row.id.dropFirst(prefix.count)), version > 0,
+                  seenDays.insert(rawPlan + "|" + day).inserted else {
+                throw Stage1FlutterMigrationError.unsupported("ambiguous recurring receipt date or version")
+            }
+            // Historical receipts can belong to a deleted plan, so reserve
+            // its real source ID in the archive even if no active plan remains.
+            let planID: UUID
+            if let existing = ids["recurring_plans"]?[rawPlan] { planID = existing }
+            else {
+                let newID = UUID(uuidString: rawPlan) ?? UUID()
+                guard !(ids["recurring_plans"]?.values.contains(newID) ?? false) else { throw Stage1FlutterMigrationError.invalid("historical plan ID") }
+                ids["recurring_plans"]?[rawPlan] = newID
+                planID = newID
+            }
+            let status = try string(d, "status")
+            let retryCount = (d["retryCount"] as? Int) ?? (status == "failed" ? 1 : 0)
+            guard retryCount >= 0, retryCount < Int.max else { throw Stage1FlutterMigrationError.invalid("receipt retryCount") }
+            if status == "success" {
+                let sourceRows = (docs["transactions"] ?? []).filter { tx in
+                    tx.id.hasPrefix("rtx_") && tx.id.hasSuffix("_" + rawPlan) &&
+                    (tx.data["source"] as? String) == "recurring"
+                }
+                let matchingIDs = try sourceRows.map { try mapped("transactions", $0.id) }
+                let candidates = ledger.entries.filter { entry in
+                    matchingIDs.contains(entry.id) && sourceDay(entry.date) == day && !matchedEntries.contains(entry.id)
+                }
+                guard candidates.count == 1, let entry = candidates.first else {
+                    throw Stage1FlutterMigrationError.unsupported("recurring receipt has no unique matching transaction")
+                }
+                matchedEntries.insert(entry.id)
+                receipts.append(.init(planID: planID, day: day, version: version, entryID: entry.id, failure: nil, attempts: retryCount + 1))
+            } else if status == "failed" {
+                let failure = try string(d, "error")
+                receipts.append(.init(planID: planID, day: day, version: version, entryID: nil, failure: failure, attempts: max(1, retryCount)))
+            } else { throw Stage1FlutterMigrationError.invalid("receipt status") }
+        }
+        guard ledger.entries.filter({ $0.source == "recurring" }).allSatisfy({ matchedEntries.contains($0.id) }) else {
+            throw Stage1FlutterMigrationError.unsupported("recurring transaction has no matching successful receipt")
+        }
+        ledger.recurringReceipts = receipts
+        // Non-financial source records, original icon codes, settings and raw IDs
+        // remain available in the immutable archive; no real data is fetched.
+        ledger.flutterMigrationArchive = .init(sourceJSON: bytes, sourceIDs: ids, counts: counts)
+        let migrated = Stage1NativeBackup(ledger: ledger, exportedAt: try date(root["exported_at"], "exported_at"))
+        _ = try migrated.encoded() // native output must also fit its documented size cap
+        return try migrated.validated()
     }
 }

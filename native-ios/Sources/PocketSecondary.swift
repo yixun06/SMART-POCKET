@@ -1,6 +1,7 @@
 import SwiftUI
 import Charts
 import UIKit
+import UniformTypeIdentifiers
 
 struct PocketSecondaryAccount: Identifiable {
     var id = UUID()
@@ -866,6 +867,155 @@ struct PocketStatsScreen: View {
 }
 
 
+
+private struct SecondaryNativeBackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents,
+              bytes.count <= Stage1NativeBackup.maximumBytes else { throw Stage1Error.corruptData }
+        data = bytes
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct SecondaryBackupFilePanel: View {
+    let isRestore: Bool
+    var isFlutterMigration = false
+    let onSnapshot: () -> Stage1Ledger?
+    let onRestore: (Stage1NativeBackup, Stage1Ledger) -> String?
+
+    @State private var document: SecondaryNativeBackupDocument?
+    @State private var showExporter = false
+    @State private var showImporter = false
+    @State private var selected: Stage1NativeBackup?
+    @State private var expected: Stage1Ledger?
+    @State private var summary: Stage1BackupPreview?
+    @State private var confirmReplace = false
+    @State private var notice: String?
+
+    private var title: String {
+        if isFlutterMigration { return "Import Flutter Backup" }
+        return isRestore ? "Restore From JSON File" : "Export JSON Backup"
+    }
+
+    private func createExport() {
+        guard let ledger = onSnapshot() else { notice = "Ledger is unavailable."; return }
+        do {
+            let backup = Stage1NativeBackup(ledger: ledger)
+            document = SecondaryNativeBackupDocument(data: try backup.encoded())
+            summary = try backup.preview()
+            showExporter = true
+        } catch { notice = "Unable to export this ledger." }
+    }
+
+    private func inspect(_ result: Result<URL, Error>) {
+        selected = nil; expected = nil; summary = nil
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let bytes = try handle.read(upToCount: Stage1NativeBackup.maximumBytes + 1) ?? Data()
+            let backup: Stage1NativeBackup
+            if isFlutterMigration {
+                backup = try Stage1FlutterMigration.prepare(bytes, sourceTimeZone: .current)
+            } else {
+                backup = try Stage1NativeBackup.decode(bytes)
+            }
+            guard let current = onSnapshot() else { notice = "Ledger is unavailable."; return }
+            let preview = try backup.preview()
+            selected = backup; expected = current; summary = preview; notice = nil
+        } catch let issue as Stage1FlutterMigrationError {
+            switch issue {
+            case .invalid(let field): notice = "Migration stopped: invalid " + field + ". No data was changed."
+            case .unsupported(let field): notice = "Migration stopped: " + field + ". No data was changed."
+            }
+        } catch { notice = "This is not a valid supported JSON backup. No data was changed." }
+    }
+
+    private func restore() {
+        guard let selected, let expected else { return }
+        if let problem = onRestore(selected, expected) { notice = problem }
+        else {
+            notice = isFlutterMigration ? "Flutter ledger imported. Recurring plans remain paused. Previous ledger retained for recovery." : "Backup restored. The previous ledger was retained for recovery."
+            self.selected = nil; self.expected = nil; summary = nil
+        }
+    }
+
+    private var previewCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let summary {
+                Text("Backup preview").font(.headline)
+                LabeledContent("Accounts", value: String(summary.accountCount))
+                LabeledContent("Transactions", value: String(summary.transactionCount))
+                LabeledContent("Total balance", value: ringgit(Int(summary.totalMinor)))
+                LabeledContent("Created", value: summary.exportedAt.formatted(date: .abbreviated, time: .shortened))
+            }
+        }.pocketSecondaryCard()
+    }
+
+    var body: some View {
+        SecondarySheet(title: title) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if isRestore {
+                        Text(isFlutterMigration ?
+                             "Select a Flutter schema 2 JSON backup. Its current balances will be reconciled against the transaction history. Imported recurring plans are paused. Source timezone: " + TimeZone.current.identifier + "." :
+                             "Select a native Smart Pocket JSON backup. Review its accounts, transactions and balance before replacing the local ledger. Flutter backups require the separate migration flow.")
+                            .foregroundStyle(.secondary).font(.subheadline)
+                        Button("Choose JSON File") { showImporter = true }
+                            .buttonStyle(.glassProminent)
+                            .accessibilityIdentifier("backup.chooseFile")
+                        if summary != nil { previewCard }
+                        if isFlutterMigration, let archive = selected?.ledger.flutterMigrationArchive {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Source records").font(.headline)
+                                ForEach(archive.counts.keys.sorted(), id: \.self) { key in
+                                    LabeledContent(key.replacingOccurrences(of: "_", with: " "), value: String(archive.counts[key] ?? 0))
+                                }
+                                Text("Original source retained. Cloud credentials are not migrated.").font(.caption).foregroundStyle(.secondary)
+                            }.pocketSecondaryCard()
+                        }
+                        if selected != nil {
+                            Button("Restore Backup", role: .destructive) { confirmReplace = true }
+                                .buttonStyle(.glass).accessibilityIdentifier("backup.restore")
+                        }
+                    } else {
+                        Text("Export a copy of your local ledger, budgets, shortcuts and recurring plans to Files. The file contains financial information; keep it private.")
+                            .foregroundStyle(.secondary).font(.subheadline)
+                        Button("Export Backup to Files") { createExport() }
+                            .buttonStyle(.glassProminent)
+                            .accessibilityIdentifier("backup.export")
+                        if summary != nil { previewCard }
+                    }
+                    if let notice { Text(notice).font(.footnote).accessibilityIdentifier("backup.notice") }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+            }
+        }
+        .fileExporter(isPresented: $showExporter, document: document, contentType: .json, defaultFilename: "Smart-Pocket-Backup") { result in
+            switch result {
+            case .success: notice = "Backup exported."
+            case .failure: notice = "The backup was not exported."
+            }
+            document = nil
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in inspect(result) }
+        .alert("Replace the local ledger?", isPresented: $confirmReplace) {
+            Button("Replace Ledger", role: .destructive) { restore() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The current ledger will be replaced with the reviewed file. A recovery copy of the current ledger will be retained.")
+        }
+    }
+}
+
 struct PocketSettingsScreen: View {
     var currency = "RM"
     var onDarkMode: ((Bool) -> Void)? = nil
@@ -885,6 +1035,8 @@ struct PocketSettingsScreen: View {
     var onRecurringActive: ((UUID, Bool) -> String?)? = nil
     var onRecurringDelete: ((UUID) -> String?)? = nil
     var onRecurringRun: (() -> String)? = nil
+    var onBackupSnapshot: (() -> Stage1Ledger?)? = nil
+    var onBackupRestore: ((Stage1NativeBackup, Stage1Ledger) -> String?)? = nil
 
     @State private var displayName = "Smart Pocket"
     @State private var dark = false
@@ -899,6 +1051,8 @@ struct PocketSettingsScreen: View {
     private enum Route: String, Identifiable {
         case profile = "Edit Profile", categories = "Manage Categories"
         case recurring = "Recurring Transactions", mode = "Operating Mode"
+        case backupExport = "Export JSON Backup", backupRestore = "Restore From JSON File"
+        case flutterImport = "Import Flutter Backup"
         var id: String { rawValue }
     }
 
@@ -962,11 +1116,13 @@ struct PocketSettingsScreen: View {
                 section("Backup & Sync") {
                     row("Cloud Backup Now", "icloud.and.arrow.up", unavailable: true)
                     Divider()
-                    row("Export JSON Backup", "arrow.down.document", unavailable: true)
+                    row("Export JSON Backup", "arrow.down.document", route: .backupExport)
                     Divider()
                     row("Restore Latest Cloud Backup", "icloud.and.arrow.down", unavailable: true)
                     Divider()
-                    row("Restore From JSON File", "arrow.up.document", unavailable: true)
+                    row("Restore From JSON File", "arrow.up.document", route: .backupRestore)
+                    Divider()
+                    row("Import Flutter Backup", "arrow.trianglehead.clockwise", route: .flutterImport)
                 }
                 section("Account actions") {
                     row("Reset All Data", "trash", unavailable: true)
@@ -1013,6 +1169,13 @@ struct PocketSettingsScreen: View {
                     onRun: { onRecurringRun?() ?? "Ledger is unavailable." })
             case .mode:
                 SecondaryModeEditor(lazy: mode, onChange: onMode)
+            case .backupExport, .backupRestore, .flutterImport:
+                SecondaryBackupFilePanel(isRestore: route != .backupExport, isFlutterMigration: route == .flutterImport,
+                    onSnapshot: { onBackupSnapshot?() },
+                    onRestore: { backup, current in
+                        guard let onBackupRestore else { return "Ledger is unavailable." }
+                        return onBackupRestore(backup, current)
+                    })
             }
         }
     }

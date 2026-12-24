@@ -4,6 +4,88 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
+    func testNativeBackupFilesExportCancelAndRestore() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2F." + UUID().uuidString]
+        app.launch()
+        let total = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 20))
+        let original = total.label
+        func goToSettingsRow(_ name: String) {
+            app.tabBars.buttons["Settings"].tap()
+            let row = app.buttons["settings." + name]
+            for _ in 0..<8 where !row.isHittable { app.swipeUp() }
+            XCTAssertTrue(row.isHittable)
+            row.tap()
+        }
+        func close(_ title: String) {
+            let close = app.navigationBars[title].buttons["Close"]
+            XCTAssertTrue(close.waitForExistence(timeout: 15))
+            close.tap()
+        }
+        goToSettingsRow("Export JSON Backup")
+        let export = app.buttons["backup.export"]
+        XCTAssertTrue(export.waitForExistence(timeout: 15))
+        export.tap()
+        // This is the actual system Files save sheet, not an in-app mock.
+        let save = app.buttons["Save"].firstMatch
+        if !save.waitForExistence(timeout: 20) {
+            capture("44-backup-files-save-sheet")
+            XCTFail("Files save action was not visible"); return
+        }
+        save.tap()
+        let exported = app.staticTexts["backup.notice"]
+        XCTAssertTrue(exported.waitForExistence(timeout: 30))
+        XCTAssertEqual(exported.label, "Backup exported.")
+        capture("45-backup-exported")
+        close("Export JSON Backup")
+        app.tabBars.buttons["Home"].tap()
+        app.tabBars.buttons["Add"].tap()
+        let add = app.buttons["Add Expense"]
+        XCTAssertTrue(add.waitForExistence(timeout: 20))
+        app.buttons["RM 5"].tap()
+        add.tap()
+        let changed = "Total balance, RM 5,545.80"
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", changed), object: total)], timeout: 20), .completed)
+
+        goToSettingsRow("Restore From JSON File")
+        let choose = app.buttons["backup.chooseFile"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 15))
+        choose.tap()
+        // Read back the file previously exported through UIDocumentPicker.
+        let recents = app.buttons["Recents"].firstMatch
+        if recents.waitForExistence(timeout: 5) { recents.tap() }
+        let backup = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Smart-Pocket-Backup")).firstMatch
+        XCTAssertTrue(backup.waitForExistence(timeout: 25))
+        backup.tap()
+        XCTAssertTrue(app.staticTexts["Backup preview"].waitForExistence(timeout: 20))
+        capture("46-backup-preview")
+        let restore = app.buttons["backup.restore"]
+        for _ in 0..<4 where !restore.isHittable { app.swipeUp() }
+        XCTAssertTrue(restore.isHittable)
+        restore.tap()
+        let confirmation = app.alerts["Replace the local ledger?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 15))
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(restore.waitForExistence(timeout: 15))
+        restore.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 15))
+        confirmation.buttons["Replace Ledger"].tap()
+        let restored = app.staticTexts["backup.notice"]
+        XCTAssertTrue(restored.waitForExistence(timeout: 20))
+        XCTAssertEqual(restored.label, "Backup restored. The previous ledger was retained for recovery.")
+        capture("47-backup-restored")
+        close("Restore From JSON File")
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(total.waitForExistence(timeout: 20))
+        XCTAssertEqual(total.label, original)
+        app.terminate(); app.launch()
+        XCTAssertTrue(total.waitForExistence(timeout: 20))
+        XCTAssertEqual(total.label, original)
+    }
+
+    @MainActor
     func testRecurringPlanPostsExactlyOnceAfterRelaunch() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "YES", "-stage1-test-suite", "Stage2E." + UUID().uuidString]
