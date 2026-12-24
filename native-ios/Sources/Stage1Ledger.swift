@@ -49,10 +49,19 @@ struct Stage1Entry: Codable, Equatable, Identifiable {
     var category: String?
     var date: Date
     var splits: [Stage1Split]? = nil
+    var categoryID: UUID? = nil
+}
+
+struct Stage1Category: Codable, Equatable, Identifiable {
+    var id: UUID
+    var name: String
+    var kind: Stage1Kind
+    var icon: String
 }
 
 enum Stage1Error: Error, Equatable {
     case corruptData, invalidAmount, missingAccount, ineligibleAccount, sameAccount, insufficientFunds, overflow
+    case invalidCategory, duplicateCategory, categoryInUse
 }
 
 struct Stage1Ledger: Codable, Equatable {
@@ -60,6 +69,106 @@ struct Stage1Ledger: Codable, Equatable {
     var entries: [Stage1Entry]
     var allowSavingsFallback: Bool? = nil
     var lazyMode: Bool? = nil
+    // nil denotes a pre-category snapshot; an initialized empty array is distinct.
+    var categories: [Stage1Category]? = nil
+
+    private static func isOrdinary(_ kind: Stage1Kind) -> Bool { kind == .expense || kind == .income }
+    private static func normalizedCategoryName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    func validateCategories() throws {
+        guard let categories else {
+            guard entries.allSatisfy({ $0.categoryID == nil }) else { throw Stage1Error.corruptData }
+            return
+        }
+        var ids = Set<UUID>()
+        var names = Set<String>()
+        for category in categories {
+            let name = Self.normalizedCategoryName(category.name)
+            guard Self.isOrdinary(category.kind), !name.isEmpty, !category.icon.isEmpty,
+                  ids.insert(category.id).inserted, names.insert(category.kind.rawValue + ":" + name).inserted else {
+                throw Stage1Error.corruptData
+            }
+        }
+        for entry in entries {
+            if Self.isOrdinary(entry.kind) {
+                guard let id = entry.categoryID, let category = categories.first(where: { $0.id == id }), category.kind == entry.kind else { throw Stage1Error.corruptData }
+            } else if entry.categoryID != nil { throw Stage1Error.corruptData }
+        }
+    }
+
+    // Explicit preview migration: preserve source category text, every existing
+    // ledger ID, opening amount, split, date and signed event. Only add identity.
+    mutating func initializeCategories() throws {
+        if categories != nil { try validateCategories(); return }
+        try validateCategories()
+        let originalBalances = try balances()
+        var candidate = self
+        let seeds: [(String, Stage1Kind, String)] = [
+            ("Food", .expense, "fork.knife"), ("Transport", .expense, "tram.fill"),
+            ("Shopping", .expense, "cart.fill"), ("Bills", .expense, "doc.text"),
+            ("Health", .expense, "cross.case.fill"), ("Education", .expense, "graduationcap.fill"),
+            ("Home", .expense, "house.fill"), ("Salary", .income, "banknote.fill"),
+            ("Investment", .income, "chart.line.uptrend.xyaxis"), ("Business", .income, "briefcase.fill"),
+            ("Other", .expense, "tag"), ("Other", .income, "tag")
+        ]
+        var catalog = seeds.map { Stage1Category(id: UUID(), name: $0.0, kind: $0.1, icon: $0.2) }
+        for i in candidate.entries.indices where Self.isOrdinary(candidate.entries[i].kind) {
+            let entry = candidate.entries[i]
+            let raw = entry.category?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // Old native Lazy entries stored an allocation pool, not a real category.
+            let name = raw.isEmpty || ["daily_use", "savings"].contains(raw.lowercased()) ? "Other" : raw
+            let key = Self.normalizedCategoryName(name)
+            if let existing = catalog.first(where: { $0.kind == entry.kind && Self.normalizedCategoryName($0.name) == key }) {
+                candidate.entries[i].categoryID = existing.id
+            } else {
+                let legacy = Stage1Category(id: UUID(), name: name, kind: entry.kind, icon: "tag")
+                catalog.append(legacy)
+                candidate.entries[i].categoryID = legacy.id
+            }
+        }
+        candidate.categories = catalog
+        try candidate.validateCategories()
+        guard try candidate.balances() == originalBalances else { throw Stage1Error.corruptData }
+        self = candidate
+    }
+
+    mutating func saveCategory(_ category: Stage1Category) throws {
+        try validateCategories()
+        guard var catalog = categories else { throw Stage1Error.invalidCategory }
+        var next = category
+        next.name = next.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isOrdinary(next.kind), !next.name.isEmpty, !next.icon.isEmpty else { throw Stage1Error.invalidCategory }
+        guard !catalog.contains(where: { $0.id != next.id && $0.kind == next.kind && Self.normalizedCategoryName($0.name) == Self.normalizedCategoryName(next.name) }) else { throw Stage1Error.duplicateCategory }
+        if let index = catalog.firstIndex(where: { $0.id == next.id }) {
+            if catalog[index].kind != next.kind && entries.contains(where: { $0.categoryID == next.id }) { throw Stage1Error.categoryInUse }
+            catalog[index] = next
+        } else { catalog.append(next) }
+        var candidate = self
+        candidate.categories = catalog
+        try candidate.validateCategories()
+        guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
+        self = candidate
+    }
+
+    // Reassign rather than deleting financial records; the replacement must have
+    // the same type. The raw historical category text and all other fields survive.
+    mutating func deleteCategory(_ id: UUID, reassignTo replacement: UUID?) throws {
+        try validateCategories()
+        guard let catalog = categories, let old = catalog.first(where: { $0.id == id }) else { throw Stage1Error.invalidCategory }
+        let referenced = entries.contains { $0.categoryID == id }
+        if referenced && replacement == nil { throw Stage1Error.categoryInUse }
+        if let replacement {
+            guard replacement != id, catalog.contains(where: { $0.id == replacement && $0.kind == old.kind }) else { throw Stage1Error.invalidCategory }
+        }
+        var candidate = self
+        for i in candidate.entries.indices where candidate.entries[i].categoryID == id { candidate.entries[i].categoryID = replacement }
+        candidate.categories = catalog.filter { $0.id != id }
+        try candidate.validateCategories()
+        guard try candidate.balances() == balances() else { throw Stage1Error.corruptData }
+        self = candidate
+    }
 
     mutating func switchMode(lazy: Bool) throws {
         _ = try balances()
@@ -189,7 +298,7 @@ struct Stage1Ledger: Codable, Equatable {
     }
 
     // Stage 1 has no creation timestamps. Array order preserves its existing account order.
-    mutating func addLazy(id: UUID, minor: Int64, kind: Stage1Kind, date: Date, allowSavingsFallback: Bool? = nil) throws {
+    mutating func addLazy(id: UUID, minor: Int64, kind: Stage1Kind, date: Date, allowSavingsFallback: Bool? = nil, categoryID: UUID? = nil, title: String? = nil) throws {
         guard minor > 0, kind == .income || kind == .expense else { throw Stage1Error.invalidAmount }
         guard !entries.contains(where: { $0.id == id }) else { throw Stage1Error.corruptData }
         let current = try balances()
@@ -211,6 +320,9 @@ struct Stage1Ledger: Codable, Equatable {
         }
         guard let first = splits.first else { throw Stage1Error.missingAccount }
         var entry = Stage1Entry(id: id, title: kind.rawValue, minor: minor, kind: kind, accountID: first.accountID, targetID: nil, category: kind == .income ? "savings" : "daily_use", date: date)
+        if let title { entry.title = title }
+        entry.categoryID = categoryID
+        if let categoryID, let selected = categories?.first(where: { $0.id == categoryID }) { entry.category = selected.name }
         entry.splits = splits
         try upsert(entry)
     }
@@ -227,6 +339,7 @@ struct Stage1Ledger: Codable, Equatable {
         var candidate = self
         candidate.entries.removeAll { $0.id == entry.id }
         candidate.entries.append(entry)
+        try candidate.validateCategories()
         let totals = try candidate.balances()
         let previous = try balances()
         guard totals.allSatisfy({ $0.value >= 0 || $0.value >= (previous[$0.key] ?? 0) }) else { throw Stage1Error.insufficientFunds }
@@ -237,7 +350,8 @@ struct Stage1Ledger: Codable, Equatable {
 // Never replace bytes that fail to decode. The caller can surface the error and
 // retain both the old and new keys for recovery.
 struct Stage1Store {
-    static let key = "smart-pocket-native-parity-state-v4"
+    static let key = "smart-pocket-native-parity-state-v5"
+    static let stage2BKey = "smart-pocket-native-parity-state-v4"
     static let stage2Key = "smart-pocket-native-parity-state-v3"
     static let stage1Key = "smart-pocket-native-parity-state-v2"
     static let legacyKey = "smart-pocket-native-parity-ledger-v1"
@@ -251,19 +365,25 @@ struct Stage1Store {
     func load() throws -> Stage1Ledger {
         if defaults.object(forKey: Self.key) != nil {
             guard let data = defaults.data(forKey: Self.key) else { throw Stage1Error.corruptData }
-            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil else { throw Stage1Error.corruptData }
+            guard let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data), (try? state.balances()) != nil, (try? state.validateCategories()) != nil else { throw Stage1Error.corruptData }
+            return state
+        }
+        if defaults.object(forKey: Self.stage2BKey) != nil {
+            guard let data = defaults.data(forKey: Self.stage2BKey),
+                  let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage2Key) != nil {
             guard let data = defaults.data(forKey: Self.stage2Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil else { throw Stage1Error.corruptData }
             return state
         }
         if defaults.object(forKey: Self.stage1Key) != nil {
             guard let data = defaults.data(forKey: Self.stage1Key),
                   let state = try? JSONDecoder().decode(Stage1Ledger.self, from: data),
-                  (try? state.balances()) != nil else { throw Stage1Error.corruptData }
+                  (try? state.balances()) != nil, (try? state.validateCategories()) != nil else { throw Stage1Error.corruptData }
             try save(state)
             return state
         }
@@ -301,10 +421,14 @@ struct Stage1Store {
 
     func save(_ state: Stage1Ledger) throws {
         _ = try state.balances()
+        try state.validateCategories()
+        if defaults.object(forKey: Self.key) == nil, defaults.object(forKey: Self.stage2BKey) != nil {
+            _ = try load()
+        }
         if defaults.object(forKey: Self.key) != nil {
             guard let existing = defaults.data(forKey: Self.key),
                   let decoded = try? JSONDecoder().decode(Stage1Ledger.self, from: existing),
-                  (try? decoded.balances()) != nil else { throw Stage1Error.corruptData }
+                  (try? decoded.balances()) != nil, (try? decoded.validateCategories()) != nil else { throw Stage1Error.corruptData }
         }
         let data = try JSONEncoder().encode(state)
         defaults.set(data, forKey: Self.key)

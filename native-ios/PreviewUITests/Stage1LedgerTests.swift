@@ -1,6 +1,93 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testCategoryMigrationPreservesV4HistoryAndReassignment() throws {
+        let suite = "Stage2C1." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let accountID = UUID(), oldID = UUID(), adjustmentID = UUID()
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        var state = Stage1Ledger(accounts: [.init(id: accountID, name: "Cash", liquid: true, openingMinor: 1000)], entries: [
+            .init(id: oldID, title: "Lunch", minor: 100, kind: .expense, accountID: accountID, targetID: nil, category: "Food", date: date)
+        ])
+        try state.adjustBalance(id: adjustmentID, accountID: accountID, targetMinor: 910, note: "Counted", date: date)
+        let before = try state.balances(), history = state.entries
+        let oldBytes = try JSONEncoder().encode(state)
+        defaults.set(oldBytes, forKey: Stage1Store.stage2BKey)
+        let store = Stage1Store(defaults: defaults)
+        state = try store.load()
+        try state.initializeCategories()
+        let categories = try XCTUnwrap(state.categories)
+        let food = try XCTUnwrap(categories.first(where: { $0.name == "Food" && $0.kind == .expense }))
+        let bills = try XCTUnwrap(categories.first(where: { $0.name == "Bills" && $0.kind == .expense }))
+        let salary = try XCTUnwrap(categories.first(where: { $0.name == "Salary" && $0.kind == .income }))
+        XCTAssertEqual(state.entries[0].categoryID, food.id)
+        XCTAssertNil(state.entries[1].categoryID)
+        XCTAssertEqual(state.entries.map(\.id), history.map(\.id))
+        XCTAssertEqual(state.entries.map(\.minor), history.map(\.minor))
+        XCTAssertEqual(state.entries.map(\.category), history.map(\.category))
+        XCTAssertEqual(try state.balances(), before)
+        try state.saveCategory(.init(id: food.id, name: "Meals", kind: .expense, icon: food.icon))
+        XCTAssertEqual(state.categories?.first(where: { $0.id == food.id })?.name, "Meals")
+        let unchanged = state
+        XCTAssertThrowsError(try state.deleteCategory(food.id, reassignTo: nil))
+        XCTAssertThrowsError(try state.deleteCategory(food.id, reassignTo: salary.id))
+        XCTAssertThrowsError(try state.saveCategory(.init(id: food.id, name: "Meals", kind: .income, icon: food.icon)))
+        XCTAssertThrowsError(try state.saveCategory(.init(id: UUID(), name: "  bills ", kind: .expense, icon: "tag")))
+        XCTAssertEqual(state, unchanged)
+        try state.deleteCategory(food.id, reassignTo: bills.id)
+        XCTAssertEqual(state.entries[0].categoryID, bills.id)
+        XCTAssertEqual(state.entries[0].id, oldID)
+        XCTAssertEqual(state.entries[0].category, "Food")
+        XCTAssertEqual(try state.balances(), before)
+        try store.save(state)
+        let restored = try store.load()
+        XCTAssertEqual(restored, state)
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.stage2BKey), oldBytes)
+        XCTAssertNotNil(defaults.data(forKey: Stage1Store.key))
+    }
+
+    func testCategoryValidatesLazyAndDetailedEntriesWithoutChangingAllocation() throws {
+        let daily = UUID(), savings = UUID(), date = Date()
+        var state = Stage1Ledger(accounts: [
+            .init(id: daily, name: "Daily", liquid: true, openingMinor: 100),
+            .init(id: savings, name: "Savings", liquid: true, openingMinor: 300, bucket: "Savings")
+        ], entries: [])
+        try state.initializeCategories()
+        let food = try XCTUnwrap(state.categories?.first(where: { $0.name == "Food" && $0.kind == .expense }))
+        let salary = try XCTUnwrap(state.categories?.first(where: { $0.name == "Salary" && $0.kind == .income }))
+        state.allowSavingsFallback = true
+        try state.addLazy(id: UUID(), minor: 150, kind: .expense, date: date, categoryID: food.id, title: "Lunch")
+        XCTAssertEqual(state.entries.last?.splits, [.init(accountID: daily, minor: 100), .init(accountID: savings, minor: 50)])
+        XCTAssertEqual(state.entries.last?.categoryID, food.id)
+        XCTAssertEqual(state.entries.last?.title, "Lunch")
+        let before = state
+        XCTAssertThrowsError(try state.addLazy(id: UUID(), minor: 5, kind: .expense, date: date, categoryID: salary.id))
+        XCTAssertEqual(state, before)
+        let id = UUID()
+        var entry = Stage1Entry(id: id, title: "Pay", minor: 50, kind: .income, accountID: savings, targetID: nil, category: "Salary", date: date)
+        entry.categoryID = salary.id
+        try state.upsert(entry)
+        XCTAssertEqual(try state.balances()[savings], 300)
+        XCTAssertEqual(state.entries.last?.id, id)
+        try state.validateCategories()
+    }
+
+    func testCorruptV4CannotBeReplacedByCategoryMigration() throws {
+        let suite = "Stage2C1Corrupt." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let invalid = Data("invalid-v4".utf8)
+        defaults.set(invalid, forKey: Stage1Store.stage2BKey)
+        let store = Stage1Store(defaults: defaults)
+        var candidate = Stage1Ledger(accounts: [], entries: [])
+        try candidate.initializeCategories()
+        XCTAssertThrowsError(try store.load())
+        XCTAssertThrowsError(try store.save(candidate))
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.stage2BKey), invalid)
+        XCTAssertNil(defaults.data(forKey: Stage1Store.key))
+    }
+
     func testInvestmentUpdatesAreSignedAtomicAndPersisted() throws {
         let suite = "Stage2B3Investment." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

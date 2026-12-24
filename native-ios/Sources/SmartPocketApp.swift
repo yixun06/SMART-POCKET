@@ -89,6 +89,9 @@ struct PocketEntry: Codable, Identifiable, Equatable {
     var target: UUID? = nil
     var category: PocketCategory? = nil
     var date = Date()
+    var categoryID: UUID? = nil
+    var categoryName: String? = nil
+    var categoryIcon: String? = nil
     var signedAmount: Int { kind == .income ? minorUnits : (kind == .expense ? -minorUnits : 0) }
 
 }
@@ -158,7 +161,8 @@ struct PocketTabs: View {
     private var entries: [PocketEntry] {
         (ledger?.entries ?? []).compactMap { e in
             guard let kind = EntryKind(rawValue: e.kind.rawValue), let amount = Int(exactly: e.minor) else { return nil }
-            return PocketEntry(id: e.id, title: e.title, minorUnits: amount, kind: kind, account: e.accountID, target: e.targetID, category: e.category.flatMap(PocketCategory.init(rawValue:)), date: e.date)
+            let selected = ledger?.categories?.first(where: { $0.id == e.categoryID })
+            return PocketEntry(id: e.id, title: e.title, minorUnits: amount, kind: kind, account: e.accountID, target: e.targetID, category: (selected?.name ?? e.category).flatMap(PocketCategory.init(rawValue:)), date: e.date, categoryID: selected?.id, categoryName: selected?.name ?? e.category, categoryIcon: selected?.icon)
         }
     }
     private var month: [PocketEntry] {
@@ -216,6 +220,28 @@ struct PocketTabs: View {
             persist(candidate)
         })
     }
+    private var categoryBinding: Binding<[Stage1Category]> {
+        Binding(get: { ledger?.categories ?? [] }, set: { _ in })
+    }
+    private func saveCategory(_ category: Stage1Category) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do {
+            try candidate.saveCategory(category)
+            persist(candidate)
+            return storageError
+        } catch Stage1Error.duplicateCategory { return "A category with this name and type already exists." }
+        catch Stage1Error.categoryInUse { return "Reassign its transaction history before changing the category type." }
+        catch { return "Unable to save this category." }
+    }
+    private func deleteCategory(_ id: UUID, replacement: UUID?) -> String? {
+        guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
+        do {
+            try candidate.deleteCategory(id, reassignTo: replacement)
+            persist(candidate)
+            return storageError
+        } catch Stage1Error.categoryInUse { return "This category has transactions. Choose a replacement of the same type." }
+        catch { return "Unable to delete this category." }
+    }
     private var ledgerDefaults: UserDefaults {
         let args = ProcessInfo.processInfo.arguments
         if let index = args.firstIndex(of: "-stage1-test-suite"), index + 1 < args.count,
@@ -239,7 +265,7 @@ struct PocketTabs: View {
     }
     private var statsEntries: [PocketSecondaryEntry] {
         entries.filter { $0.kind == .income || $0.kind == .expense }.map { entry in
-            .init(id: entry.id, date: entry.date, category: entry.category?.rawValue ?? "Other", amount: Double(entry.minorUnits) / 100, isIncome: entry.kind == .income)
+            .init(id: entry.id, date: entry.date, category: entry.categoryName ?? entry.category?.rawValue ?? "Other", amount: Double(entry.minorUnits) / 100, isIncome: entry.kind == .income)
         }
     }
 
@@ -270,12 +296,20 @@ struct PocketTabs: View {
                 NavigationStack { PocketStatsScreen(entries: statsEntries, investmentEntries: (ledger?.entries ?? []).filter { $0.kind == .investment }, budget: budgetMajor, onBack: { selection = .home }) }
             } label: { tabLabel("Stats", selection == .stats ? "chart.pie.fill" : "chart.pie") }
             Tab(value: Destination.settings) {
-                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, mode: Binding(get: { lazyMode }, set: { _ in }), onMode: switchMode, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }, savingsFallback: fallbackBinding) }
+                NavigationStack { PocketSettingsScreen(onDarkMode: { isDark = $0 }, mode: Binding(get: { lazyMode }, set: { _ in }), onMode: switchMode, onBudget: { budgetMajor = $0 }, onBack: { selection = .home }, savingsFallback: fallbackBinding, categories: categoryBinding, onCategorySave: saveCategory, onCategoryDelete: deleteCategory) }
             } label: { tabLabel("Settings", selection == .settings ? "gearshape.fill" : "gearshape") }
         }
         .onAppear {
             guard ledger == nil && storageError == nil else { return }
-            do { ledger = try Stage1Store(defaults: ledgerDefaults).load() }
+            do {
+                let store = Stage1Store(defaults: ledgerDefaults)
+                var state = try store.load()
+                if state.categories == nil {
+                    try state.initializeCategories()
+                    try store.save(state)
+                }
+                ledger = state
+            }
             catch { storageError = "Unable to load your ledger. Existing data has been preserved; saving is disabled." }
         }
         .safeAreaInset(edge: .top) {
@@ -293,7 +327,7 @@ struct PocketTabs: View {
                     }
             }
             .sheet(item: $ledgerEdit) { entry in
-                PocketTransactionSheet(entry: entry, editing: true, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], onSave: { saveEntry($0, lazy: false) })
+                PocketTransactionSheet(entry: entry, editing: true, lazyMode: lazyMode, accounts: ledger?.accounts ?? [], ledger: ledger, onSave: { saveEntry($0, lazy: false) })
             }
         }
         .sheet(item: $modal) { item in
@@ -350,9 +384,10 @@ struct PocketTabs: View {
         guard var candidate = ledger, storageError == nil, let kind = Stage1Kind(rawValue: next.kind.rawValue) else { return "Ledger is unavailable." }
         do {
             if lazy {
-                try candidate.addLazy(id: next.id, minor: Int64(next.minorUnits), kind: kind, date: next.date)
+                try candidate.addLazy(id: next.id, minor: Int64(next.minorUnits), kind: kind, date: next.date, categoryID: next.categoryID, title: next.title)
             } else {
-                try candidate.upsert(Stage1Entry(id: next.id, title: next.title, minor: Int64(next.minorUnits), kind: kind, accountID: next.account, targetID: next.target, category: next.category?.rawValue, date: next.date))
+                let newEntry = Stage1Entry(id: next.id, title: next.title, minor: Int64(next.minorUnits), kind: kind, accountID: next.account, targetID: next.target, category: next.categoryName, date: next.date, categoryID: next.categoryID)
+                try candidate.upsert(newEntry)
             }
             persist(candidate)
             return storageError
@@ -450,7 +485,7 @@ private struct PocketLedgerRow: View {
     var body: some View {
         HStack(spacing: 13) {
             let category = entry.category ?? .other
-            Image(systemName: entry.kind == .transfer ? "arrow.left.arrow.right" : category.icon)
+            Image(systemName: entry.kind == .transfer ? "arrow.left.arrow.right" : (entry.categoryIcon ?? category.icon))
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(category.foreground).frame(width: 43, height: 43)
                 .background(category.tint, in: Circle()).accessibilityHidden(true)
@@ -558,7 +593,7 @@ private struct PocketTransactionSheet: View {
     private enum Field: Hashable { case amount, note }
     @FocusState private var focusedField: Field?
     @State private var kind: EntryKind
-    @State private var category: PocketCategory
+    @State private var selectedCategoryID: UUID?
     @State private var account: UUID
     @State private var target: UUID
     @State private var date: Date
@@ -581,7 +616,10 @@ private struct PocketTransactionSheet: View {
         self.editing = editing
         self.onSave = onSave
         self._kind = State(initialValue: entry?.kind ?? .expense)
-        self._category = State(initialValue: entry?.category ?? .bills)
+        let initialKind = Stage1Kind(rawValue: (entry?.kind ?? .expense).rawValue)
+        let choices = (ledger?.categories ?? []).filter { $0.kind == initialKind }
+        let preferredName = entry?.categoryName ?? entry?.category?.rawValue ?? (initialKind == .income ? "Salary" : "Bills")
+        self._selectedCategoryID = State(initialValue: choices.first(where: { $0.id == entry?.categoryID })?.id ?? choices.first(where: { $0.name == preferredName })?.id ?? choices.first?.id)
         self._account = State(initialValue: entry?.account ?? accounts.filter { $0.type.lowercased() != "investment" }.last?.id ?? UUID())
         self._target = State(initialValue: entry?.target ?? accounts.first?.id ?? UUID())
         self._date = State(initialValue: entry?.date ?? .now)
@@ -595,7 +633,7 @@ private struct PocketTransactionSheet: View {
     }
     private var usesSavingsFallback: Bool {
         guard kind == .expense, let cents, var preview = ledger else { return false }
-        do { try preview.addLazy(id: UUID(), minor: Int64(cents), kind: .expense, date: date) }
+        do { try preview.addLazy(id: UUID(), minor: Int64(cents), kind: .expense, date: date, categoryID: selectedCategoryID) }
         catch { return false }
         guard let splits = preview.entries.last?.splits else { return false }
         for split in splits {
@@ -605,8 +643,16 @@ private struct PocketTransactionSheet: View {
         }
         return false
     }
-    private var kinds: [PocketCategory] {
-        kind == .income ? [.salary, .education, .other] : [.bills, .education, .food, .gadget]
+    private var availableCategories: [Stage1Category] {
+        (ledger?.categories ?? []).filter { $0.kind.rawValue == kind.rawValue }
+    }
+    private var selectedCategory: Stage1Category? { availableCategories.first(where: { $0.id == selectedCategoryID }) }
+    private var kinds: [Stage1Category] {
+        let names = kind == .income ? ["Salary", "Business", "Other"] : ["Bills", "Education", "Food", "Shopping"]
+        let preferred = names.compactMap { name in availableCategories.first(where: { $0.name == name }) }
+        var visible = preferred
+        if let selectedCategory, !visible.contains(where: { $0.id == selectedCategory.id }) { visible.append(selectedCategory) }
+        return visible.isEmpty ? Array(availableCategories.prefix(4)) : visible
     }
     var body: some View {
         NavigationStack {
@@ -645,20 +691,21 @@ private struct PocketTransactionSheet: View {
                                     .accessibilityIdentifier("transaction.category.manage")
                             }
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 12) {
-                                ForEach(kinds, id: \.self) { value in
+                                ForEach(kinds) { value in
                                     Button {
-                                        category = value
+                                        selectedCategoryID = value.id
                                     } label: {
-                                        let selected = category == value
+                                        let selected = selectedCategoryID == value.id
+                                        let palette = PocketCategory(rawValue: value.name) ?? .other
                                         VStack(spacing: 7) {
-                                            Image(systemName: value.icon).font(.system(size: 21)).foregroundStyle(value.foreground)
+                                            Image(systemName: value.icon).font(.system(size: 21)).foregroundStyle(palette.foreground)
                                                 .frame(width: 52, height: 52)
-                                                .background(selected ? value.tint : PocketPalette.card, in: RoundedRectangle(cornerRadius: 16))
+                                                .background(selected ? palette.tint : PocketPalette.card, in: RoundedRectangle(cornerRadius: 16))
                                                 .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? PocketPalette.blue : PocketPalette.line, lineWidth: 1) }
-                                            Text(value.rawValue).font(.caption.weight(.medium)).foregroundStyle(.primary)
+                                            Text(value.name).font(.caption.weight(.medium)).foregroundStyle(.primary)
                                         }.frame(maxWidth: .infinity)
                                     }.buttonStyle(.plain)
-                                    .accessibilityAddTraits(category == value ? .isSelected : [])
+                                    .accessibilityAddTraits(selectedCategoryID == value.id ? .isSelected : [])
                                 }
                             }
                         }
@@ -706,31 +753,35 @@ private struct PocketTransactionSheet: View {
                 Button {
                     guard let cents, kind != .transfer || account != target else { return }
                     let label = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let next = PocketEntry(id: entry?.id ?? UUID(), title: label.isEmpty ? (kind == .transfer ? "Transfer" : category.rawValue) : label, minorUnits: cents, kind: kind, account: account, target: kind == .transfer ? target : nil, category: kind == .transfer ? nil : category, date: date)
+                    guard kind == .transfer || selectedCategory != nil else { return }
+                    let selected = kind == .transfer ? nil : selectedCategory
+                    let next = PocketEntry(id: entry?.id ?? UUID(), title: label.isEmpty ? (kind == .transfer ? "Transfer" : (selected?.name ?? "Other")) : label, minorUnits: cents, kind: kind, account: account, target: kind == .transfer ? target : nil, category: selected.flatMap { PocketCategory(rawValue: $0.name) }, date: date, categoryID: selected?.id, categoryName: selected?.name, categoryIcon: selected?.icon)
                     if let error = onSave(next) { saveError = error } else { dismiss() }
                 } label: {
                     Text(lazyMode && !editing ? "Add " + kind.rawValue : "Save Transaction").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
-                .disabled(cents == nil || (kind == .transfer && account == target))
+                .disabled(cents == nil || (kind == .transfer && account == target) || (kind != .transfer && selectedCategory == nil))
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 }
             }
             .sheet(isPresented: $showingCategories) {
                 NavigationStack {
-                    List(PocketCategory.allCases) { option in
+                    List(availableCategories) { option in
                         Button {
-                            category = option
+                            selectedCategoryID = option.id
                             showingCategories = false
-                        } label: { Label(option.rawValue, systemImage: option.icon) }
-                            .accessibilityIdentifier("transaction.category.option." + option.rawValue)
+                        } label: { Label(option.name, systemImage: option.icon) }
+                            .accessibilityIdentifier("transaction.category.option." + option.name)
                     }.navigationTitle("Categories")
                 }.presentationDragIndicator(.visible)
             }
             .onChange(of: kind) { _, value in
-                if value == .income, !kinds.contains(category) { category = .salary }
-                if value == .expense, !kinds.contains(category) { category = .bills }
+                if selectedCategory == nil {
+                    let preferred = value == .income ? "Salary" : "Bills"
+                    selectedCategoryID = availableCategories.first(where: { $0.name == preferred })?.id ?? availableCategories.first?.id
+                }
             }
         }
         .presentationDragIndicator(.visible)
@@ -774,6 +825,10 @@ private struct PocketTransactionSheet: View {
                     }.buttonStyle(.plain).accessibilityLabel(key == "delete" ? "Delete digit" : key)
                 }
             }
+            Button { showingCategories = true } label: {
+                Label(selectedCategory?.name ?? "Select category", systemImage: selectedCategory?.icon ?? "tag")
+                    .frame(maxWidth: .infinity)
+            }.buttonStyle(.glass).accessibilityIdentifier("transaction.category.manage")
             Text(kind == .income ? "Income goes to Savings" : "Expenses use Daily Use accounts")
                 .font(.footnote).foregroundStyle(PocketPalette.muted)
         }.padding(22)

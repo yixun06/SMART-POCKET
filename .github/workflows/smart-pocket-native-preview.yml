@@ -6,6 +6,31 @@ on:
 permissions:
   contents: read
 jobs:
+  ledger-domain-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run the same Foundation-only ledger XCTest suite on Linux
+        run: |
+          set -euo pipefail
+          swift --version
+          package="$RUNNER_TEMP/smart-pocket-ledger-tests"
+          mkdir -p "$package/Sources/LedgerCore" "$package/Tests/LedgerCoreTests"
+          cp native-ios/Sources/Stage1Ledger.swift "$package/Sources/LedgerCore/"
+          { printf '@testable import LedgerCore\nimport Foundation\n'; cat native-ios/PreviewUITests/Stage1LedgerTests.swift; } > "$package/Tests/LedgerCoreTests/Stage1LedgerTests.swift"
+          cat > "$package/Package.swift" <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(name: "SmartPocketLedgerTests", targets: [
+              .target(name: "LedgerCore"),
+              .testTarget(name: "LedgerCoreTests", dependencies: ["LedgerCore"])
+          ])
+          SWIFT
+          swift test --package-path "$package"
   ios-compile:
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel

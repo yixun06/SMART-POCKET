@@ -849,6 +849,9 @@ struct PocketSettingsScreen: View {
     var onBudget: ((Double) -> Void)? = nil
     var onBack: (() -> Void)? = nil
     var savingsFallback: Binding<Bool> = .constant(false)
+    var categories: Binding<[Stage1Category]> = .constant([])
+    var onCategorySave: ((Stage1Category) -> String?)? = nil
+    var onCategoryDelete: ((UUID, UUID?) -> String?)? = nil
 
     @State private var displayName = "Smart Pocket"
     @State private var dark = false
@@ -858,7 +861,6 @@ struct PocketSettingsScreen: View {
     @State private var showBudget = false
     @State private var notice: String? = nil
     @State private var path: Route?
-    @State private var categories = SecondaryCategory.sample
     @State private var recurring: [SecondaryRecurring] = []
 
     private enum Route: String, Identifiable {
@@ -960,7 +962,13 @@ struct PocketSettingsScreen: View {
             case .profile:
                 SecondaryProfileEditor(name: $displayName)
             case .categories:
-                SecondaryCategoriesEditor(categories: $categories)
+                SecondaryCategoriesEditor(categories: categories, onSave: { category in
+                    guard let onCategorySave else { return "Ledger is unavailable." }
+                    return onCategorySave(category)
+                }, onDelete: { id, replacement in
+                    guard let onCategoryDelete else { return "Ledger is unavailable." }
+                    return onCategoryDelete(id, replacement)
+                })
             case .recurring:
                 SecondaryRecurringEditor(items: $recurring, currency: currency)
             case .mode:
@@ -1025,27 +1033,19 @@ private struct SecondaryProfileEditor: View {
     }
 }
 
-private struct SecondaryCategory: Identifiable {
-    var id = UUID()
-    var name: String
-    var type: String
-    var icon: String
-    static let sample: [Self] = [
-        .init(name: "Bills", type: "Expense", icon: "building.columns"),
-        .init(name: "Business", type: "Income", icon: "briefcase.fill"),
-        .init(name: "Education", type: "Expense", icon: "graduationcap.fill"),
-        .init(name: "Food", type: "Expense", icon: "fork.knife")
-    ]
-}
-
 private struct SecondaryCategoriesEditor: View {
-    @Binding var categories: [SecondaryCategory]
-    @State private var draft = SecondaryCategory(name: "", type: "Expense", icon: "tag")
+    @Binding var categories: [Stage1Category]
+    let onSave: (Stage1Category) -> String?
+    let onDelete: (UUID, UUID?) -> String?
+    @State private var draft = Stage1Category(id: UUID(), name: "", kind: .expense, icon: "tag")
+    @FocusState private var nameFocused: Bool
     @State private var editing = false
-    private let icons = ["tag", "fork.knife", "tram.fill", "cart.fill", "graduationcap.fill", "briefcase.fill", "building.columns"]
+    @State private var deleteTarget: Stage1Category?
+    @State private var error: String?
+    private let icons = ["tag", "fork.knife", "tram.fill", "cart.fill", "graduationcap.fill", "briefcase.fill", "building.columns", "doc.text", "cross.case.fill", "house.fill", "banknote.fill", "chart.line.uptrend.xyaxis"]
 
     var body: some View {
-        SecondarySheet(title: "Manage Categories") {
+        SecondarySheet(title: "Manage Categories", onKeyboardDone: { nameFocused = false }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Category icons will be used by shortcuts automatically.")
@@ -1053,9 +1053,10 @@ private struct SecondaryCategoriesEditor: View {
                     VStack(alignment: .leading, spacing: 9) {
                         Text("Category Name").font(.subheadline.weight(.semibold))
                         TextField("Category Name", text: $draft.name).textFieldStyle(.roundedBorder)
-                        Picker("Type", selection: $draft.type) {
-                            Text("Expense").tag("Expense")
-                            Text("Income").tag("Income")
+                            .focused($nameFocused).onSubmit { nameFocused = false }
+                        Picker("Type", selection: $draft.kind) {
+                            Text("Expense").tag(Stage1Kind.expense)
+                            Text("Income").tag(Stage1Kind.income)
                         }
                         Picker("Icon", selection: $draft.icon) {
                             ForEach(icons, id: \.self) { icon in Image(systemName: icon).tag(icon) }
@@ -1072,31 +1073,47 @@ private struct SecondaryCategoriesEditor: View {
                             SecondaryIcon(name: category.icon)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(category.name).font(.subheadline.bold())
-                                Text(category.type.uppercased()).font(.caption2).foregroundStyle(.secondary)
+                                Text(category.kind.rawValue.uppercased()).font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Button("Edit \(category.name)", systemImage: "pencil") {
                                 draft = category; editing = true
                             }.labelStyle(.iconOnly).buttonStyle(.glass)
+                            Button("Delete \(category.name)", systemImage: "trash") { deleteTarget = category }
+                                .labelStyle(.iconOnly).buttonStyle(.glass)
                         }.pocketSecondaryCard()
                     }
                 }.padding(18)
             }
+            .confirmationDialog("Delete category?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }), titleVisibility: .visible, presenting: deleteTarget) { target in
+                Button("Delete unused category", role: .destructive) { removeCategory(target.id, replacement: nil) }
+                ForEach(categories.filter { $0.kind == target.kind && $0.id != target.id }) { replacement in
+                    Button("Reassign to \(replacement.name) and delete") { removeCategory(target.id, replacement: replacement.id) }
+                }
+                Button("Cancel", role: .cancel) { deleteTarget = nil }
+            } message: { _ in
+                Text("Existing transactions are preserved. Choose a category of the same type to reassign history.")
+            }
+            .alert("Category not saved", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
         }
     }
 
     private func save() {
         draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let index = categories.firstIndex(where: { $0.id == draft.id }) {
-            categories[index] = draft
-        } else {
-            categories.append(draft)
-        }
+        if let problem = onSave(draft) { error = problem; return }
         reset()
     }
 
+    private func removeCategory(_ id: UUID, replacement: UUID?) {
+        deleteTarget = nil
+        if let problem = onDelete(id, replacement) { error = problem; return }
+        if draft.id == id { reset() }
+    }
+
     private func reset() {
-        draft = .init(name: "", type: "Expense", icon: "tag")
+        draft = .init(id: UUID(), name: "", kind: .expense, icon: "tag")
         editing = false
     }
 }

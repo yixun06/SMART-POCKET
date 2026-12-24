@@ -4,6 +4,56 @@ final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
+    func testCustomCategoryPersistsAndCanBeUsedForExpense() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2C1." + UUID().uuidString]
+        app.launch()
+        let settings = app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        let manage = app.buttons["settings.Manage Categories"]
+        for _ in 0..<4 where !manage.isHittable { app.swipeUp() }
+        XCTAssertTrue(manage.isHittable)
+        manage.tap()
+        let name = app.textFields["Category Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap(); name.typeText("Coffee Test")
+        XCTAssertEqual(name.value as? String, "Coffee Test")
+        dismissAccountEntryKeyboard(app)
+        let add = app.buttons["Add Category"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.isEnabled)
+        add.tap()
+        app.navigationBars["Manage Categories"].buttons["Close"].tap()
+        app.terminate(); app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        app.tabBars.buttons["Add"].tap()
+        let category = app.buttons["transaction.category.manage"]
+        XCTAssertTrue(category.waitForExistence(timeout: 5))
+        category.tap()
+        let coffee = app.buttons["transaction.category.option.Coffee Test"]
+        for _ in 0..<5 where !coffee.isHittable { app.swipeUp() }
+        XCTAssertTrue(coffee.isHittable)
+        coffee.tap()
+        let amount = app.textFields["Amount (MYR)"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 5))
+        amount.tap(); amount.typeText("3.50")
+        XCTAssertEqual(amount.value as? String, "3.50")
+        dismissAccountEntryKeyboard(app)
+        let save = app.buttons["Save Transaction"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        app.tabBars.buttons["Home"].tap()
+        let viewAll = app.buttons["View All"]
+        for _ in 0..<4 where !viewAll.isHittable { app.swipeUp() }
+        viewAll.tap()
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Coffee Test")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        capture("37-custom-category-transaction")
+    }
+
+    @MainActor
     func testOperatingModeSwitchPersistsAcrossRelaunch() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2B2." + UUID().uuidString]

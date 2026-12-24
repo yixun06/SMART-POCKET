@@ -9,7 +9,7 @@ jobs:
   preview:
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[account-keyboard-preflight]') && 40 || 30 }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[category-preflight]') && 45 || 90 }}
     defaults:
       run:
         working-directory: native-ios
@@ -28,6 +28,10 @@ jobs:
           brew install xcodegen
           xcodegen generate
           xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; entries=[v for k,vs in sorted(d.items(), key=lambda p:tuple(int(x) for x in p[0].split("iOS-")[-1].split("-")) if "iOS-" in p[0] else (), reverse=True) if "iOS-" in k and int(k.split("iOS-")[-1].split("-")[0]) >= 26 for v in vs if v.get("isAvailable") and v["name"].startswith("iPhone")]; assert entries, "No iPhone simulator with iOS 26+"; matching=[e for e in entries if e["name"] in ("iPhone 17 Pro","iPhone 17")]; print("udid="+(matching or entries)[0]["udid"])' >> "$GITHUB_OUTPUT"
+      - name: Boot selected simulator and wait until ready
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: xcrun simctl bootstatus "$DEVICE" -b
       - name: Focused account keyboard preflight
         if: contains(github.event.head_commit.message, '[account-keyboard-preflight]')
         env:
@@ -35,7 +39,16 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-keyboard.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/PreviewUITests/testAccountAndSettingsEditors -only-testing:SmartPocketPreviewUITests/PreviewUITests/testInvestmentUpdateShowsBalanceAndHistory test
-      - name: Capture native screens and test a sample expense
+      - name: Focused category feature acceptance (not full regression)
+        if: contains(github.event.head_commit.message, '[category-preflight]')
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          echo 'Intermediate category-only UI acceptance; the full regression remains required before signing.' >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/PreviewUITests/testCustomCategoryPersistsAndCanBeUsedForExpense test
+      - name: Capture native screens and run full regression
+        if: ${{ !contains(github.event.head_commit.message, '[category-preflight]') }}
         env:
           DEVICE: ${{ steps.sim.outputs.udid }}
         run: |
