@@ -9,7 +9,7 @@ jobs:
   preview:
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel
-    timeout-minutes: ${{ (contains(github.event.head_commit.message, '[category-preflight]') || contains(github.event.head_commit.message, '[shortcut-preflight]') || contains(github.event.head_commit.message, '[budget-preflight]') || contains(github.event.head_commit.message, '[recurring-preflight]') || contains(github.event.head_commit.message, '[backup-preflight]')) && 45 || 90 }}
+    timeout-minutes: ${{ (contains(github.event.head_commit.message, '[category-preflight]') || contains(github.event.head_commit.message, '[shortcut-preflight]') || contains(github.event.head_commit.message, '[budget-preflight]') || contains(github.event.head_commit.message, '[recurring-preflight]') || contains(github.event.head_commit.message, '[backup-preflight]') || contains(github.event.head_commit.message, '[flutter-import-preflight]')) && 45 || 90 }}
     defaults:
       run:
         working-directory: native-ios
@@ -78,9 +78,17 @@ jobs:
         run: |
           set -euo pipefail
           echo 'Intermediate Files backup acceptance; full regression remains required before signing.' >> "$GITHUB_STEP_SUMMARY"
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/PreviewUITests/testNativeBackupFilesExportCancelAndRestore test
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/PreviewUITests/testNativeBackupFilesExportCancelAndRestore -only-testing:SmartPocketPreviewUITests/PreviewUITests/testFlutterFilesMigrationShowsReconciledBalance test
+      - name: Focused Flutter JSON migration acceptance (not full regression)
+        if: contains(github.event.head_commit.message, '[flutter-import-preflight]')
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          echo 'Synthetic schema 2 file exported to Files and imported through actual picker; full regression remains required.' >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/PreviewUITests/testFlutterFilesMigrationShowsReconciledBalance test
       - name: Capture native screens and run full regression
-        if: ${{ !contains(github.event.head_commit.message, '[category-preflight]') && !contains(github.event.head_commit.message, '[shortcut-preflight]') && !contains(github.event.head_commit.message, '[budget-preflight]') && !contains(github.event.head_commit.message, '[recurring-preflight]') && !contains(github.event.head_commit.message, '[backup-preflight]') }}
+        if: ${{ !contains(github.event.head_commit.message, '[category-preflight]') && !contains(github.event.head_commit.message, '[shortcut-preflight]') && !contains(github.event.head_commit.message, '[budget-preflight]') && !contains(github.event.head_commit.message, '[recurring-preflight]') && !contains(github.event.head_commit.message, '[backup-preflight]') && !contains(github.event.head_commit.message, '[flutter-import-preflight]') }}
         env:
           DEVICE: ${{ steps.sim.outputs.udid }}
         run: |

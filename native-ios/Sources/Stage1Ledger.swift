@@ -1159,7 +1159,7 @@ struct Stage1FlutterMigration {
         for row in docs["accounts"] ?? [] {
             let d = row.data, id = try mapped("accounts", row.id)
             let name = try string(d, "name"), type = try string(d, "type").lowercased()
-            let tag = try string(d, "tag")
+            let tag = try string(d, "tag").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let bucket: String
             switch tag {
             case "daily_use": bucket = "Daily Use"
@@ -1299,7 +1299,7 @@ struct Stage1FlutterMigration {
             if useDefault {
                 let raw = (d["detailed_default_account_id"] as? String) ?? (d["default_account_id"] as? String)
                 if let raw, !raw.isEmpty { shortcut.detailedDefaultID = try mapped("accounts", raw) }
-                shortcut.lazyPoolTag = d["default_pool_tag"] as? String
+                shortcut.lazyPoolTag = (d["default_pool_tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 if ledger.lazyMode == true && shortcut.lazyPoolTag == nil {
                     shortcut.lazyPoolTag = k == .income ? "savings" : "daily_use"
                 }

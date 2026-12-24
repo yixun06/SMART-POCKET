@@ -3,6 +3,85 @@ import XCTest
 final class PreviewUITests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
+    // iOS 26 Files shows an empty Recents tab even after saving to On My iPhone.
+    // Select the real saved document from Browse instead of assuming Recents indexes it.
+    @MainActor
+    private func openSavedJSON(in app: XCUIApplication, prefix: String) throws {
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        if file.waitForExistence(timeout: 4) { file.tap(); return }
+        let browse = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Browse")).firstMatch
+        if browse.waitForExistence(timeout: 10), browse.isHittable {
+            browse.tap()
+        } else if app.debugDescription.contains("No Recents") && app.debugDescription.contains("Browse") {
+            // Verified iPhone 17 Pro picker layout: Browse is the rightmost bottom tab.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.94)).tap()
+        }
+        if file.waitForExistence(timeout: 8) { file.tap(); return }
+        let local = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "On My iPhone")).firstMatch
+        if local.waitForExistence(timeout: 12), local.isHittable { local.tap() }
+        guard file.waitForExistence(timeout: 25) else {
+            capture("files-saved-json-not-found")
+            XCTFail("Could not locate actual exported document: " + prefix)
+            throw NSError(domain: "FilesAcceptance", code: 1)
+        }
+        file.tap()
+    }
+
+    @MainActor
+    func testFlutterFilesMigrationShowsReconciledBalance() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-stage1-test-suite", "Stage2G." + UUID().uuidString, "-stage2g-flutter-fixture"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 20))
+        app.tabBars.buttons["Settings"].tap()
+        let row = app.buttons["settings.Import Flutter Backup"]
+        for _ in 0..<8 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+        let fixture = app.buttons["Export synthetic Flutter fixture"]
+        XCTAssertTrue(fixture.waitForExistence(timeout: 15))
+        fixture.tap()
+        let save = app.buttons["Save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 20))
+        save.tap()
+        let notice = app.staticTexts["backup.notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 25))
+        XCTAssertEqual(notice.label, "Synthetic Flutter fixture exported.")
+        let choose = app.buttons["backup.chooseFile"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 15))
+        choose.tap()
+        try openSavedJSON(in: app, prefix: "Smart-Pocket-Flutter-Fixture")
+        XCTAssertTrue(app.staticTexts["Backup preview"].waitForExistence(timeout: 20))
+        // Source balances RM19.50 + RM37.50, not an inferred replacement.
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "RM 57.00")).firstMatch.exists)
+        capture("50-flutter-migration-preview")
+        let restore = app.buttons["backup.restore"]
+        for _ in 0..<8 where !restore.isHittable { app.swipeUp() }
+        XCTAssertTrue(restore.isHittable)
+        restore.tap()
+        let alert = app.alerts["Replace the local ledger?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 15))
+        alert.buttons["Replace Ledger"].tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 20))
+        XCTAssertEqual(notice.label, "Flutter ledger imported. Recurring plans remain paused. Previous ledger retained for recovery.")
+        app.navigationBars["Import Flutter Backup"].buttons["Close"].tap()
+        app.tabBars.buttons["Home"].tap()
+        let total = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Total balance, ")).firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 20))
+        XCTAssertEqual(total.label, "Total balance, RM 57.00")
+        app.terminate(); app.launch()
+        XCTAssertTrue(total.waitForExistence(timeout: 20))
+        XCTAssertEqual(total.label, "Total balance, RM 57.00")
+        let history = app.buttons["View All"]
+        for _ in 0..<4 where !history.isHittable { app.swipeUp() }
+        history.tap()
+        XCTAssertTrue(app.navigationBars["All Transactions"].waitForExistence(timeout: 15))
+        let grocery = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Fixture Groceries")).firstMatch
+        XCTAssertTrue(grocery.waitForExistence(timeout: 15) || app.staticTexts["Fixture Groceries"].exists)
+        capture("51-flutter-migration-history")
+    }
+
     @MainActor
     func testNativeBackupFilesExportCancelAndRestore() throws {
         let app = XCUIApplication()
@@ -54,11 +133,7 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(choose.waitForExistence(timeout: 15))
         choose.tap()
         // Read back the file previously exported through UIDocumentPicker.
-        let recents = app.buttons["Recents"].firstMatch
-        if recents.waitForExistence(timeout: 5) { recents.tap() }
-        let backup = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Smart-Pocket-Backup")).firstMatch
-        XCTAssertTrue(backup.waitForExistence(timeout: 25))
-        backup.tap()
+        try openSavedJSON(in: app, prefix: "Smart-Pocket-Backup")
         XCTAssertTrue(app.staticTexts["Backup preview"].waitForExistence(timeout: 20))
         capture("46-backup-preview")
         let restore = app.buttons["backup.restore"]

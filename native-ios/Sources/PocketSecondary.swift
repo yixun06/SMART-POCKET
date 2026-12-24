@@ -892,6 +892,7 @@ private struct SecondaryBackupFilePanel: View {
 
     @State private var document: SecondaryNativeBackupDocument?
     @State private var showExporter = false
+    @State private var exportFilename = "Smart-Pocket-Backup"
     @State private var showImporter = false
     @State private var selected: Stage1NativeBackup?
     @State private var expected: Stage1Ledger?
@@ -908,11 +909,33 @@ private struct SecondaryBackupFilePanel: View {
         guard let ledger = onSnapshot() else { notice = "Ledger is unavailable."; return }
         do {
             let backup = Stage1NativeBackup(ledger: ledger)
+            exportFilename = "Smart-Pocket-Backup"
             document = SecondaryNativeBackupDocument(data: try backup.encoded())
             summary = try backup.preview()
             showExporter = true
         } catch { notice = "Unable to export this ledger." }
     }
+
+    #if DEBUG
+    // The XCTest-only fixture is staged by the real Files exporter. It is
+    // never read from a user's ledger and cannot appear in a release build.
+    private var allowsSyntheticFlutterFixture: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("-stage2g-flutter-fixture"),
+              let index = args.firstIndex(of: "-stage1-test-suite"),
+              args.indices.contains(index + 1) else { return false }
+        return args[index + 1].hasPrefix("Stage2G.")
+    }
+
+    private func exportSyntheticFlutterFixture() {
+        let json = """
+        {"schema_version":2,"exported_at":"2026-12-24T12:00:00Z","uid":"synthetic-test","user":{"settings":{"app_mode":"lazy","lazy_allow_savings_fallback":true}},"collections":{"accounts":[{"id":"cash","data":{"name":"Cash","type":"cash","tag":"DAILY_USE","is_liquid":true,"balance":19.5}},{"id":"saving","data":{"name":"Savings","type":"bank","tag":"SAVINGS","is_liquid":true,"balance":37.5}}],"transactions":[{"id":"expense-1","data":{"type":"expense","amount":5.5,"account_id":"cash","category_id":"food","datetime":{"__ts":1798070400000},"splits":{"cash":3,"saving":2.5},"note":"Fixture Groceries"}},{"id":"transfer-1","data":{"type":"transfer","amount":5,"account_id":"cash","to_account_id":"saving","datetime":{"__ts":1798070400000}}},{"id":"income-1","data":{"type":"income","amount":5,"account_id":"saving","category_id":"salary","datetime":{"__ts":1798070400000}}},{"id":"adjustment-1","data":{"type":"adjustment","amount":-2.5,"account_id":"cash","splits":{"cash":-2.5},"datetime":{"__ts":1798070400000}}}],"categories":[{"id":"food","data":{"name":"Food","type":"expense"}},{"id":"salary","data":{"name":"Salary","type":"income"}}],"budgets":[{"id":"2026-12","data":{"month":"2026-12","amount":200}}],"shortcuts":[{"id":"coffee","data":{"type":"expense","label":"Coffee","amount":3.5,"category_id":"food","use_default_account":false}}],"asset_profiles":[],"investment_pnl_logs":[],"recurring":[],"recurring_plans":[],"recurring_executions":[],"system_notifications":[]}}
+        """
+        exportFilename = "Smart-Pocket-Flutter-Fixture"
+        document = SecondaryNativeBackupDocument(data: Data(json.utf8))
+        showExporter = true
+    }
+    #endif
 
     private func inspect(_ result: Result<URL, Error>) {
         selected = nil; expected = nil; summary = nil
@@ -973,6 +996,13 @@ private struct SecondaryBackupFilePanel: View {
                         Button("Choose JSON File") { showImporter = true }
                             .buttonStyle(.glassProminent)
                             .accessibilityIdentifier("backup.chooseFile")
+                        #if DEBUG
+                        if isFlutterMigration && allowsSyntheticFlutterFixture {
+                            Button("Export synthetic Flutter fixture") { exportSyntheticFlutterFixture() }
+                                .buttonStyle(.glass)
+                        }
+                        #endif
+
                         if summary != nil { previewCard }
                         if isFlutterMigration, let archive = selected?.ledger.flutterMigrationArchive {
                             VStack(alignment: .leading, spacing: 5) {
@@ -999,9 +1029,9 @@ private struct SecondaryBackupFilePanel: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
             }
         }
-        .fileExporter(isPresented: $showExporter, document: document, contentType: .json, defaultFilename: "Smart-Pocket-Backup") { result in
+        .fileExporter(isPresented: $showExporter, document: document, contentType: .json, defaultFilename: exportFilename) { result in
             switch result {
-            case .success: notice = "Backup exported."
+            case .success: notice = exportFilename == "Smart-Pocket-Flutter-Fixture" ? "Synthetic Flutter fixture exported." : "Backup exported."
             case .failure: notice = "The backup was not exported."
             }
             document = nil

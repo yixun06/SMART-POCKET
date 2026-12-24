@@ -64,8 +64,8 @@ final class Stage1LedgerTests: XCTestCase {
             collections[name] = []
         }
         collections["accounts"] = [
-            row("cash", ["name": "Cash", "type": "cash", "tag": "daily_use", "is_liquid": true, "balance": 19.50]),
-            row("saving", ["name": "Savings", "type": "bank", "tag": "savings", "is_liquid": true, "balance": 37.50])
+            row("cash", ["name": "Cash", "type": "cash", "tag": "DAILY_USE", "is_liquid": true, "balance": 19.50]),
+            row("saving", ["name": "Savings", "type": "bank", "tag": "SAVINGS", "is_liquid": true, "balance": 37.50])
         ]
         collections["categories"] = [
             row("food", ["name": "Food", "type": "expense"]),
@@ -105,7 +105,7 @@ final class Stage1LedgerTests: XCTestCase {
         bad["collections"] = altered
         XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad)))
         altered = collections
-        altered["accounts"]?[0]["data"] = ["name": "Cash", "type": "cash", "tag": "daily_use", "is_liquid": true, "balance": 19.503]
+        altered["accounts"]?[0]["data"] = ["name": "Cash", "type": "cash", "tag": "DAILY_USE", "is_liquid": true, "balance": 19.503]
         bad["collections"] = altered
         XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad)))
     }
