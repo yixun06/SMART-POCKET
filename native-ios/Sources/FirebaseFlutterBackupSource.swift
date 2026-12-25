@@ -112,7 +112,7 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
         try signOut()
         // The Auth emulator supports a mock Google ID token without an access token.
         // Use the pinned SDK's optional access-token initializer, not an empty token.
-        let credential = OAuthProvider.credential(withProviderID: GoogleAuthProvider.id,
+        let credential = OAuthProvider.credential(providerID: .google,
                                                   idToken: idToken, accessToken: nil)
         let result = try await auth.signIn(with: credential)
         guard result.additionalUserInfo?.isNewUser == false,
