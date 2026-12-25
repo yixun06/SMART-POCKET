@@ -78,7 +78,7 @@ jobs:
   firebase-emulator-preflight:
     if: contains(github.event.head_commit.message, '[firebase-emulator-preflight]')
     runs-on: macos-26-intel
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

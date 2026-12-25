@@ -71,10 +71,23 @@ xcodebuild -project "$PREFLIGHT_PROJECT" -scheme SmartPocketNative \
 # Scope the cleartext loopback exception to the unsigned simulator XCTest runner.
 runner="$(find "$work/build/Build/Products" -name 'SmartPocketPreviewUITests-Runner.app' -type d -print)"
 test -f "$runner/Info.plist"
-/usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' "$runner/Info.plist"
-/usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains dict' "$runner/Info.plist"
-/usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:127.0.0.1 dict' "$runner/Info.plist"
-/usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity:NSExceptionDomains:127.0.0.1:NSExceptionAllowsInsecureHTTPLoads bool true' "$runner/Info.plist"
+# XCTest can generate NSAppTransportSecurity itself. Merge rather than adding
+# the same dictionary twice. Only the test runner is changed, never the app.
+python3 - "$runner/Info.plist" <<'PY'
+import pathlib
+import plistlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+with path.open("rb") as f:
+    info = plistlib.load(f)
+ats = info.setdefault("NSAppTransportSecurity", {})
+if not isinstance(ats, dict):
+    raise SystemExit("Unexpected XCTest transport security configuration")
+ats["NSAllowsLocalNetworking"] = True
+with path.open("wb") as f:
+    plistlib.dump(info, f, sort_keys=False)
+PY
 
 firebase --non-interactive --project demo-smart-pocket --config "$config" \
   emulators:exec --only auth,firestore \
