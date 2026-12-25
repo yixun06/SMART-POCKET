@@ -97,5 +97,12 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/firebase-emulator-tools" firebase-tools@15.0.0
           echo "$RUNNER_TEMP/firebase-emulator-tools/node_modules/.bin" >> "$GITHUB_PATH"
           xcrun simctl list devices available --json | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; phones=[d for runtime, entries in devices.items() if "iOS-" in runtime and int(runtime.split("iOS-")[-1].split("-")[0]) >= 26 for d in entries if d["name"].startswith("iPhone") and d["isAvailable"]]; assert phones, "No iOS 26+ iPhone simulator"; print("DEVICE=" + phones[0]["udid"])' >> "$GITHUB_ENV"
+      - name: Isolated emulator host readiness (without SDK build)
+        if: contains(github.event.head_commit.message, '[firebase-host-only]')
+        run: bash native-ios/firebase-emulator-preflight.sh --host-only
+      - name: Simulator test runner keychain probe (without Firebase SDK build)
+        if: "${{ !cancelled() && contains(github.event.head_commit.message, '[firebase-host-only]') }}"
+        run: bash native-ios/firebase-simulator-keychain-probe.sh
       - name: Compile Firebase 13.3.0 and run the emulator acceptance
+        if: "!contains(github.event.head_commit.message, '[firebase-host-only]')"
         run: bash native-ios/firebase-emulator-preflight.sh
