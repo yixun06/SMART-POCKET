@@ -113,12 +113,15 @@ jobs:
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/NativeBackupDocumentTests -only-testing:SmartPocketPreviewUITests/MonthlyReportPDFTests -only-testing:SmartPocketPreviewUITests/PreviewUITests/testCloudFixtureOwnerIsolationAndRestore -only-testing:SmartPocketPreviewUITests/PreviewUITests/testLocalProfileNamePersistsAfterRelaunch -only-testing:SmartPocketPreviewUITests/PreviewUITests/testAccountFiltersAndAllocationGoals test
       - name: Focused unresolved core UI acceptance (four cases)
         if: contains(github.event.head_commit.message, '[residual-ui-preflight]')
-        timeout-minutes: 32
+        timeout-minutes: 40
         env:
           DEVICE: ${{ steps.sim.outputs.udid }}
         run: |
           set -euo pipefail
-          echo 'Four unresolved cases from full run 51691420803; prior passing cases remain evidenced by that run. This is targeted recovery, not full regression.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Four unresolved core cases only. Fresh selected simulator boot after prior XCTest AX initialization failure; actual Flutter Files acceptance passed in 51760444448. Full regression remains required.' >> "$GITHUB_STEP_SUMMARY"
+          xcrun simctl shutdown "$DEVICE"
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 600 -only-testing:SmartPocketPreviewUITests/PreviewUITests/testAccountAndSettingsEditors -only-testing:SmartPocketPreviewUITests/PreviewUITests/testOriginalNavigationAndSaveExpense -only-testing:SmartPocketPreviewUITests/PreviewUITests/testRecurringPlanPostsExactlyOnceAfterRelaunch -only-testing:SmartPocketPreviewUITests/PreviewUITests/testShortcutCreationRelaunchAndLazyExpense test
       - name: Capture native screens and run core regression (Files gate follows)
         if: ${{ !contains(github.event.head_commit.message, '[category-preflight]') && !contains(github.event.head_commit.message, '[shortcut-preflight]') && !contains(github.event.head_commit.message, '[budget-preflight]') && !contains(github.event.head_commit.message, '[recurring-preflight]') && !contains(github.event.head_commit.message, '[backup-preflight]') && !contains(github.event.head_commit.message, '[flutter-import-preflight]') && !contains(github.event.head_commit.message, '[cloud-fixture-preflight]') && !contains(github.event.head_commit.message, '[report-preflight]') && !contains(github.event.head_commit.message, '[residual-ui-preflight]') && !contains(github.event.head_commit.message, '[final-features-preflight]') }}
@@ -168,15 +171,6 @@ jobs:
           set -euo pipefail
           echo 'This gate verifies actual system Files save and import/restore. Core success alone is not full acceptance.' >> "$GITHUB_STEP_SUMMARY"
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-files.xcresult" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 -only-testing:SmartPocketPreviewUITests/PreviewUITests/testNativeBackupFilesExportCancelAndRestore -only-testing:SmartPocketPreviewUITests/PreviewUITests/testFlutterFilesMigrationShowsReconciledBalance -only-testing:SmartPocketPreviewUITests/PreviewUITests/testMonthlyPDFReportExportsToFiles test
-      - name: Focused unresolved Flutter Files acceptance (one case)
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[residual-ui-preflight]') }}
-        timeout-minutes: 12
-        env:
-          DEVICE: ${{ steps.sim.outputs.udid }}
-        run: |
-          set -euo pipefail
-          echo 'Recheck only the synthetic Flutter JSON chooser, reconciliation, restore and relaunch. Native Files and PDF export passed in run 51691420803.' >> "$GITHUB_STEP_SUMMARY"
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-files.xcresult" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 600 -only-testing:SmartPocketPreviewUITests/PreviewUITests/testFlutterFilesMigrationShowsReconciledBalance test
       - name: Export system Files screenshots
         if: always()
         run: |
