@@ -198,7 +198,7 @@ final class Stage1LedgerTests: XCTestCase {
         // Never silently discard ambiguous financial histories.
         var bad = source
         var altered = collections
-        altered["recurring_executions"] = [row("unknown", ["status": "success"])]
+        altered["recurring_executions"] = [["id": "unknown", "data": ["status": "success"]]]
         bad["collections"] = altered
         XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad)))
         altered = collections
