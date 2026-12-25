@@ -119,7 +119,8 @@ final class Stage1LedgerTests: XCTestCase {
         XCTAssertThrowsError(try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: bad), sourceTimeZone: utc))
     }
 
-    func testFlutterSchemaV2CoreMigrationReconcilesCurrentBalancesExactly() throws {
+    @MainActor
+    func testFlutterSchemaV2CoreMigrationReconcilesCurrentBalancesExactly() async throws {
         let timestamp: [String: Any] = ["__ts": 1798070400000]
         func row(_ id: String, _ data: [String: Any]) -> [String: Any] { ["id": id, "data": data] }
         var collections: [String: [[String: Any]]] = [:]
@@ -166,6 +167,61 @@ final class Stage1LedgerTests: XCTestCase {
 
         XCTAssertEqual(migrated.ledger.shortcuts?.first?.minor, 350)
         XCTAssertEqual(try Stage1NativeBackup.decode(migrated.encoded()), migrated)
+
+        let cloud = MockFlutterCloudBackupSource(uid: "synthetic-test")
+        let document = FlutterCloudBackupDocument(id: "fixture", fields: [
+            "_id": "fixture", "user_id": "synthetic-test", "schema_version": 2, "payload": source
+        ])
+        cloud.document = document
+        let loaded = try await FlutterCloudBackupPreview.load(from: cloud, for: "synthetic-test", sourceTimeZone: .current)
+        let preview = try XCTUnwrap(loaded)
+        XCTAssertEqual(preview.summary.accountCount, 2)
+        XCTAssertEqual(preview.summary.transactionCount, 4)
+        XCTAssertEqual(preview.summary.totalMinor, 5700)
+        XCTAssertEqual(preview.backup.ledger.flutterMigrationArchive?.sourceJSON, bytes)
+
+        var didRestore = false
+        let result = try preview.confirm(using: cloud, replacing: migrated.ledger) { backup, expected in
+            didRestore = true
+            XCTAssertEqual(backup.ledger, preview.backup.ledger)
+            XCTAssertEqual(expected, migrated.ledger)
+            return "Local ledger changed"
+        }
+        XCTAssertTrue(didRestore)
+        XCTAssertEqual(result, "Local ledger changed")
+        try cloud.signOut()
+        XCTAssertThrowsError(try preview.confirm(using: cloud, replacing: migrated.ledger) { _, _ in
+            XCTFail("Signed-out preview reached the local restore callback")
+            return nil
+        })
+
+        cloud.currentUID = "different-user"
+        do {
+            _ = try await FlutterCloudBackupPreview.load(from: cloud, for: "different-user", sourceTimeZone: .current)
+            XCTFail("A backup owned by another UID was accepted")
+        } catch FlutterCloudBackupError.invalidBackup {}
+
+        cloud.currentUID = "synthetic-test"
+        var wrongPayload = source
+        wrongPayload["uid"] = "different-user"
+        cloud.document = FlutterCloudBackupDocument(id: "fixture", fields: [
+            "_id": "fixture", "user_id": "synthetic-test", "schema_version": 2, "payload": wrongPayload
+        ])
+        do {
+            _ = try await FlutterCloudBackupPreview.load(from: cloud, for: "synthetic-test", sourceTimeZone: .current)
+            XCTFail("A payload for another UID was accepted")
+        } catch FlutterCloudBackupError.invalidBackup {}
+
+        cloud.document = nil
+        let missing = try await FlutterCloudBackupPreview.load(from: cloud, for: "synthetic-test", sourceTimeZone: .current)
+        XCTAssertNil(missing)
+
+        cloud.document = document
+        cloud.sessionChangesDuringRead = true
+        do {
+            _ = try await FlutterCloudBackupPreview.load(from: cloud, for: "synthetic-test", sourceTimeZone: .current)
+            XCTFail("A stale response survived a session change")
+        } catch FlutterCloudBackupError.sessionChanged {}
 
         // Never silently discard ambiguous financial histories.
         var bad = source
@@ -906,4 +962,21 @@ final class Stage1LedgerTests: XCTestCase {
         XCTAssertEqual(try ledger.balances()[b], -100)
     }
 
+}
+
+@MainActor
+private final class MockFlutterCloudBackupSource: FlutterCloudBackupSource {
+    var currentUID: String?
+    var document: FlutterCloudBackupDocument?
+    var sessionChangesDuringRead = false
+
+    init(uid: String) { currentUID = uid }
+    func signIn(email: String, password: String) async throws -> String {
+        throw FlutterCloudBackupError.unavailable
+    }
+    func signOut() throws { currentUID = nil }
+    func latestBackup() async throws -> FlutterCloudBackupDocument? {
+        if sessionChangesDuringRead { currentUID = nil }
+        return document
+    }
 }

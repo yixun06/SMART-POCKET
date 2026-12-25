@@ -1,0 +1,104 @@
+#if SMART_POCKET_FIREBASE_BACKUP
+import Foundation
+import FirebaseCore
+import FirebaseAuth
+import FirebaseFirestore
+
+@MainActor
+final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
+    private static var shared: FirebaseFlutterBackupSource?
+    private static let liveProject = "smart-pocket-a58e0"
+    private static let demoProject = "demo-smart-pocket"
+
+    private static var emulatorRequested: Bool {
+        ProcessInfo.processInfo.arguments.contains("-flutter-backup-emulator")
+    }
+
+    static var usesEmulators: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        emulatorRequested
+        #else
+        false
+        #endif
+    }
+
+    static var isAvailable: Bool {
+        emulatorRequested ? usesEmulators : liveOptions() != nil
+    }
+
+    private static func liveOptions() -> FirebaseOptions? {
+        guard let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
+              let options = FirebaseOptions(contentsOfFile: path),
+              options.projectID == liveProject, options.bundleID == "com.yixun.smartpocket.nativepreview", Bundle.main.bundleIdentifier == options.bundleID, options.googleAppID == "1:992557937003:ios:d530dbee1b0d05dc095c2e" else { return nil }
+        return options
+    }
+
+    static func open() throws -> FirebaseFlutterBackupSource {
+        guard isAvailable else { throw FlutterCloudBackupError.unavailable }
+        if let shared { return shared }
+        let options: FirebaseOptions
+        let emulator = usesEmulators
+        if emulator {
+            options = FirebaseOptions(googleAppID: "1:1234567890:ios:0000000000000000", gcmSenderID: "1234567890")
+            options.projectID = demoProject
+            options.apiKey = "demo-placeholder"
+        } else {
+            guard let live = liveOptions() else { throw FlutterCloudBackupError.unavailable }
+            options = live
+        }
+
+        let name = emulator ? demoProject : "flutter-backup"
+        FirebaseApp.configure(name: name, options: options)
+        guard let app = FirebaseApp.app(name: name) else { throw FlutterCloudBackupError.unavailable }
+        let auth = Auth.auth(app: app)
+        if emulator { auth.useEmulator(withHost: "127.0.0.1", port: 9099) }
+        let firestore = Firestore.firestore(app: app)
+        let settings = firestore.settings
+        settings.cacheSettings = MemoryCacheSettings()
+        if emulator {
+            settings.host = "127.0.0.1:8080"
+            settings.isSSLEnabled = false
+        }
+        firestore.settings = settings
+
+        let source = FirebaseFlutterBackupSource(auth: auth, firestore: firestore)
+        shared = source
+        return source
+    }
+
+    private let auth: Auth
+    private let firestore: Firestore
+
+    private init(auth: Auth, firestore: Firestore) {
+        self.auth = auth
+        self.firestore = firestore
+    }
+
+    var currentUID: String? {
+        guard let user = auth.currentUser, !user.isAnonymous else { return nil }
+        return user.uid
+    }
+
+    func signIn(email: String, password: String) async throws -> String {
+        try signOut()
+        let result = try await auth.signIn(withEmail: email, password: password)
+        guard currentUID == result.user.uid else { throw FlutterCloudBackupError.sessionChanged }
+        return result.user.uid
+    }
+
+    func signOut() throws { try auth.signOut() }
+
+    func latestBackup() async throws -> FlutterCloudBackupDocument? {
+        guard let uid = currentUID, !uid.isEmpty, !uid.contains("/") else {
+            throw FlutterCloudBackupError.sessionChanged
+        }
+        let result = try await firestore.collection("users").document(uid).collection("backups")
+            .order(by: "created_at", descending: true).limit(to: 1).getDocuments(source: .server)
+        guard currentUID == uid else { throw FlutterCloudBackupError.sessionChanged }
+        guard !result.metadata.isFromCache, !result.metadata.hasPendingWrites else {
+            throw FlutterCloudBackupError.invalidBackup
+        }
+        return result.documents.first.map { FlutterCloudBackupDocument(id: $0.documentID, fields: $0.data()) }
+    }
+}
+#endif

@@ -1246,6 +1246,9 @@ struct PocketSettingsScreen: View {
         case backupExport = "Export JSON Backup", backupRestore = "Restore From JSON File"
         case flutterImport = "Import Flutter Backup"
         case cloudFixture = "Cloud Backup Sandbox"
+        #if SMART_POCKET_FIREBASE_BACKUP
+        case flutterCloud = "Flutter Cloud Backup"
+        #endif
         var id: String { rawValue }
     }
 
@@ -1318,6 +1321,12 @@ struct PocketSettingsScreen: View {
                     row("Restore From JSON File", "arrow.up.document", route: .backupRestore)
                     Divider()
                     row("Import Flutter Backup", "arrow.trianglehead.clockwise", route: .flutterImport)
+                    #if SMART_POCKET_FIREBASE_BACKUP
+                    if FirebaseFlutterBackupSource.isAvailable {
+                        Divider()
+                        row("Flutter Cloud Backup", "icloud.and.arrow.down", route: .flutterCloud)
+                    }
+                    #endif
                 }
                 section("Account actions") {
                     row("Reset All Data", "trash", unavailable: true)
@@ -1369,6 +1378,13 @@ struct PocketSettingsScreen: View {
                 SecondaryModeEditor(lazy: mode, onChange: onMode)
             case .cloudFixture:
                 SecondaryCloudFixturePanel()
+            #if SMART_POCKET_FIREBASE_BACKUP
+            case .flutterCloud:
+                FlutterCloudBackupPanel(snapshot: { onBackupSnapshot?() }, restore: { backup, current in
+                    guard let onBackupRestore else { return "Ledger is unavailable." }
+                    return onBackupRestore(backup, current)
+                })
+            #endif
             case .backupExport, .backupRestore, .flutterImport:
                 SecondaryBackupFilePanel(isRestore: route != .backupExport, isFlutterMigration: route == .flutterImport,
                     onSnapshot: { onBackupSnapshot?() },

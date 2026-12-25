@@ -267,7 +267,17 @@ struct PocketTabs: View {
         let args = ProcessInfo.processInfo.arguments
         if let index = args.firstIndex(of: "-stage1-test-suite"), index + 1 < args.count,
            let isolated = UserDefaults(suiteName: args[index + 1]) { return isolated }
+        #if SMART_POCKET_FIREBASE_BACKUP
+        let suite = FirebaseFlutterBackupSource.usesEmulators
+            ? "com.yixun.smartpocket.nativepreview.firebase-demo-ledger"
+            : "com.yixun.smartpocket.nativepreview.firebase-candidate-ledger"
+        guard let isolated = UserDefaults(suiteName: suite) else {
+            preconditionFailure("Isolated Firebase ledger storage is unavailable")
+        }
+        return isolated
+        #else
         return .standard
+        #endif
     }
     private func persist(_ candidate: Stage1Ledger) {
         do { try Stage1Store(defaults: ledgerDefaults).save(candidate); ledger = candidate }

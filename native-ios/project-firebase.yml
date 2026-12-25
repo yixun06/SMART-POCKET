@@ -1,0 +1,32 @@
+include:
+  - project.yml
+name: SmartPocketFirebaseCandidate
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk.git
+    exactVersion: 13.3.0
+targets:
+  SmartPocketNative:
+    info:
+      path: LocalFirebase/Candidate-Info.plist
+      properties:
+        CFBundleDisplayName: Smart Pocket Firebase Candidate
+        FirebaseAppDelegateProxyEnabled: false
+        UILaunchScreen: {}
+    sources:
+      - path: LocalFirebase/GoogleService-Info.plist
+        optional: true
+        buildPhase: resources
+    dependencies:
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.nativepreview
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SMART_POCKET_FIREBASE_BACKUP"
+        OTHER_LDFLAGS: "$(inherited) -ObjC"

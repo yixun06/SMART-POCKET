@@ -20,7 +20,7 @@ jobs:
           swift --version
           package="$RUNNER_TEMP/smart-pocket-ledger-tests"
           mkdir -p "$package/Sources/LedgerCore" "$package/Tests/LedgerCoreTests"
-          cp native-ios/Sources/Stage1Ledger.swift "$package/Sources/LedgerCore/"
+          cp native-ios/Sources/Stage1Ledger.swift native-ios/Sources/FlutterCloudBackup.swift "$package/Sources/LedgerCore/"
           { printf '@testable import LedgerCore\nimport Foundation\n'; cat native-ios/PreviewUITests/Stage1LedgerTests.swift; } > "$package/Tests/LedgerCoreTests/Stage1LedgerTests.swift"
           cat > "$package/Package.swift" <<'SWIFT'
           // swift-tools-version: 5.9
@@ -34,7 +34,7 @@ jobs:
   ios-compile:
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel
-    timeout-minutes: 18
+    timeout-minutes: 40
     steps:
       - name: Check out reviewed source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -52,6 +52,15 @@ jobs:
           brew install xcodegen
           xcodegen generate
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      - name: Compile optional Firebase overlay without real config or signing
+        if: contains(github.event.head_commit.message, '[firebase-backup-preflight]')
+        working-directory: native-ios
+        run: |
+          set -euo pipefail
+          mkdir -p LocalFirebase
+          test ! -f LocalFirebase/GoogleService-Info.plist
+          xcodegen generate --spec project-firebase.yml
+          xcodebuild -project SmartPocketFirebaseCandidate.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
       - name: Collect Xcode build service crash reports
         if: failure()
         run: |

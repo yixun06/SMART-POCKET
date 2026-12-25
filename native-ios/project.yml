@@ -24,6 +24,7 @@ targets:
     sources:
       - PreviewUITests
       - path: Sources/Stage1Ledger.swift
+      - path: Sources/FlutterCloudBackup.swift
       - path: Sources/MonthlyReportPDF.swift
       - path: Sources/NativeBackupDocument.swift
     dependencies:
