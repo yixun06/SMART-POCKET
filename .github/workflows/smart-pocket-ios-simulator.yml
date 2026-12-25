@@ -9,7 +9,7 @@ jobs:
   preview:
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel
-    timeout-minutes: ${{ (contains(github.event.head_commit.message, '[category-preflight]') || contains(github.event.head_commit.message, '[shortcut-preflight]') || contains(github.event.head_commit.message, '[budget-preflight]') || contains(github.event.head_commit.message, '[recurring-preflight]') || contains(github.event.head_commit.message, '[backup-preflight]') || contains(github.event.head_commit.message, '[flutter-import-preflight]') || contains(github.event.head_commit.message, '[cloud-fixture-preflight]') || contains(github.event.head_commit.message, '[report-preflight]')) && 45 || 90 }}
+    timeout-minutes: ${{ (contains(github.event.head_commit.message, '[category-preflight]') || contains(github.event.head_commit.message, '[shortcut-preflight]') || contains(github.event.head_commit.message, '[budget-preflight]') || contains(github.event.head_commit.message, '[recurring-preflight]') || contains(github.event.head_commit.message, '[backup-preflight]') || contains(github.event.head_commit.message, '[flutter-import-preflight]') || contains(github.event.head_commit.message, '[cloud-fixture-preflight]') || contains(github.event.head_commit.message, '[report-preflight]')) && 45 || 120 }}
     defaults:
       run:
         working-directory: native-ios
@@ -110,13 +110,13 @@ jobs:
           set -euo pipefail
           echo 'Actual file URL and PDF renderer tests, plus synthetic cloud isolation and settings UI. System Files chooser remains a separate acceptance gate.' >> "$GITHUB_STEP_SUMMARY"
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/NativeBackupDocumentTests -only-testing:SmartPocketPreviewUITests/MonthlyReportPDFTests -only-testing:SmartPocketPreviewUITests/PreviewUITests/testCloudFixtureOwnerIsolationAndRestore -only-testing:SmartPocketPreviewUITests/PreviewUITests/testLocalProfileNamePersistsAfterRelaunch -only-testing:SmartPocketPreviewUITests/PreviewUITests/testAccountFiltersAndAllocationGoals test
-      - name: Capture native screens and run full regression
+      - name: Capture native screens and run core regression (Files gate follows)
         if: ${{ !contains(github.event.head_commit.message, '[category-preflight]') && !contains(github.event.head_commit.message, '[shortcut-preflight]') && !contains(github.event.head_commit.message, '[budget-preflight]') && !contains(github.event.head_commit.message, '[recurring-preflight]') && !contains(github.event.head_commit.message, '[backup-preflight]') && !contains(github.event.head_commit.message, '[flutter-import-preflight]') && !contains(github.event.head_commit.message, '[cloud-fixture-preflight]') && !contains(github.event.head_commit.message, '[report-preflight]') && !contains(github.event.head_commit.message, '[final-features-preflight]') }}
         env:
           DEVICE: ${{ steps.sim.outputs.udid }}
         run: |
           set -euo pipefail
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO test
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 -skip-testing:SmartPocketPreviewUITests/PreviewUITests/testNativeBackupFilesExportCancelAndRestore -skip-testing:SmartPocketPreviewUITests/PreviewUITests/testFlutterFilesMigrationShowsReconciledBalance -skip-testing:SmartPocketPreviewUITests/PreviewUITests/testMonthlyPDFReportExportsToFiles test
       - name: Export actual Simulator screenshots
         if: always()
         run: |
@@ -147,5 +147,29 @@ jobs:
         with:
           name: smart-pocket-ios-screens
           path: ${{ runner.temp }}/smart-pocket-preview
+          if-no-files-found: warn
+          retention-days: 7
+      - name: System Files chooser acceptance (separate required gate)
+        if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[category-preflight]') && !contains(github.event.head_commit.message, '[shortcut-preflight]') && !contains(github.event.head_commit.message, '[budget-preflight]') && !contains(github.event.head_commit.message, '[recurring-preflight]') && !contains(github.event.head_commit.message, '[backup-preflight]') && !contains(github.event.head_commit.message, '[flutter-import-preflight]') && !contains(github.event.head_commit.message, '[cloud-fixture-preflight]') && !contains(github.event.head_commit.message, '[report-preflight]') && !contains(github.event.head_commit.message, '[final-features-preflight]') }}
+        timeout-minutes: 35
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          echo 'This gate verifies actual system Files save and import/restore. Core success alone is not full acceptance.' >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-files.xcresult" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 -only-testing:SmartPocketPreviewUITests/PreviewUITests/testNativeBackupFilesExportCancelAndRestore -only-testing:SmartPocketPreviewUITests/PreviewUITests/testFlutterFilesMigrationShowsReconciledBalance -only-testing:SmartPocketPreviewUITests/PreviewUITests/testMonthlyPDFReportExportsToFiles test
+      - name: Export system Files screenshots
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/smart-pocket-files"
+          if [ -f "$RUNNER_TEMP/smart-pocket-files.xcresult/Info.plist" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/smart-pocket-files.xcresult" --output-path "$RUNNER_TEMP/smart-pocket-files"
+          fi
+      - name: Upload system Files screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smart-pocket-ios-files-screens
+          path: ${{ runner.temp }}/smart-pocket-files
           if-no-files-found: warn
           retention-days: 7
