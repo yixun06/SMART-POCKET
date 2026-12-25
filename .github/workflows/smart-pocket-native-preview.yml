@@ -100,7 +100,7 @@ jobs:
       - name: Isolated emulator host readiness (without SDK build)
         if: contains(github.event.head_commit.message, '[firebase-host-only]')
         run: bash native-ios/firebase-emulator-preflight.sh --host-only
-      - name: Simulator test runner keychain probe (without Firebase SDK build)
+      - name: Simulator app keychain probe (without UI test or Firebase SDK build)
         if: "${{ !cancelled() && contains(github.event.head_commit.message, '[firebase-host-only]') }}"
         run: bash native-ios/firebase-simulator-keychain-probe.sh
       - name: Compile Firebase 13.3.0 and run the emulator acceptance
