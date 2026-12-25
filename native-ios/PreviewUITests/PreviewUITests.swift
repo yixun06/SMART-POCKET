@@ -110,9 +110,39 @@ final class PreviewUITests: XCTestCase {
     // iOS 26 Files shows an empty Recents tab even after saving to On My iPhone.
     // Select the real saved document from Browse instead of assuming Recents indexes it.
     @MainActor
-    private func openSavedJSON(in app: XCUIApplication, prefix: String) throws {
-        let file = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
-        if file.waitForExistence(timeout: 4) { file.tap(); return }
+    private func openSavedJSON(in app: XCUIApplication, prefix: String, verifyFlutterSelection: Bool = false) throws {
+        // Only the Flutter acceptance needs the strengthened selector. The native
+        // backup flow already passed through the unchanged Files interaction.
+        let file = verifyFlutterSelection
+            ? app.cells.matching(NSPredicate(format: "label == %@ OR label == %@", prefix + ".json, json", prefix + ".json")).firstMatch
+            : app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        func selectFile() throws {
+            guard verifyFlutterSelection else { file.tap(); return }
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: file)
+            guard XCTWaiter.wait(for: [hittable], timeout: 12) == .completed else {
+                capture("flutter-picker-file-not-hittable")
+                XCTFail("The exported Flutter JSON cell is not hittable.")
+                throw NSError(domain: "FilesAcceptance", code: 3)
+            }
+            // The actual recording showed the visible JSON thumbnail but an AX
+            // cell tap left Files open. Tap its thumbnail using the live cell's
+            // relative frame, not a hard-coded screen coordinate.
+            file.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+            func selectionCommitted() -> Bool {
+                let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: file)
+                return XCTWaiter.wait(for: [dismissed], timeout: 12) == .completed
+            }
+            if selectionCommitted() { return }
+            // The same named file is still visible; retry its own control once.
+            if file.exists && file.isHittable {
+                file.tap()
+                if selectionCommitted() { return }
+            }
+            capture("flutter-picker-selection-not-committed")
+            XCTFail("Files did not dismiss after selecting the actual exported Flutter JSON.")
+            throw NSError(domain: "FilesAcceptance", code: 4)
+        }
+        if file.waitForExistence(timeout: 4) { try selectFile(); return }
         let browse = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Browse")).firstMatch
         if browse.waitForExistence(timeout: 10), browse.isHittable {
             browse.tap()
@@ -120,7 +150,7 @@ final class PreviewUITests: XCTestCase {
             // Verified iPhone 17 Pro picker layout: Browse is the rightmost bottom tab.
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.94)).tap()
         }
-        if file.waitForExistence(timeout: 8) { file.tap(); return }
+        if file.waitForExistence(timeout: 8) { try selectFile(); return }
         let local = app.cells["DOC.sidebar.item.On My iPhone"].firstMatch
         if local.waitForExistence(timeout: 12), local.isHittable {
             local.tap()
@@ -132,7 +162,7 @@ final class PreviewUITests: XCTestCase {
             XCTFail("Could not locate actual exported document: " + prefix)
             throw NSError(domain: "FilesAcceptance", code: 1)
         }
-        file.tap()
+        try selectFile()
     }
 
     @MainActor
@@ -157,7 +187,7 @@ final class PreviewUITests: XCTestCase {
         let choose = app.buttons["backup.chooseFile"]
         XCTAssertTrue(choose.waitForExistence(timeout: 15))
         choose.tap()
-        try openSavedJSON(in: app, prefix: "Smart-Pocket-Flutter-Fixture")
+        try openSavedJSON(in: app, prefix: "Smart-Pocket-Flutter-Fixture", verifyFlutterSelection: true)
         XCTAssertTrue(app.staticTexts["Backup preview"].waitForExistence(timeout: 20))
         // Source balances RM19.50 + RM37.50, not an inferred replacement.
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "RM 57.00")).firstMatch.exists)
@@ -464,7 +494,7 @@ final class PreviewUITests: XCTestCase {
         amount.tap(); amount.typeText("3.50")
         XCTAssertEqual(label.value as? String, "Coffee Habit")
         XCTAssertEqual(amount.value as? String, "3.50")
-        dismissAccountEntryKeyboard(app)
+        dismissVisibleEditorKeyboard(app)
         let saveShortcut = app.buttons["Save Shortcut"]
         for _ in 0..<4 where !saveShortcut.isHittable { app.swipeUp() }
         XCTAssertTrue(saveShortcut.waitForExistence(timeout: 5))
@@ -666,7 +696,8 @@ final class PreviewUITests: XCTestCase {
     @MainActor
     func testOriginalNavigationAndSaveExpense() {
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY"]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2ResidualNavigation." + UUID().uuidString]
         app.launch()
         let home = app.tabBars.buttons["Home"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
@@ -705,7 +736,7 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 5))
         XCTAssertTrue(amount.waitForExistence(timeout: 5))
 
-        let unique = "Simulator coffee " + String(UUID().uuidString.prefix(8))
+        let unique = "SP" + String(UUID().uuidString.prefix(8))
         amount.tap()
         amount.typeText("10")
         XCTAssertEqual(amount.value as? String, "10")
@@ -717,8 +748,20 @@ final class PreviewUITests: XCTestCase {
         if !description.isHittable { app.scrollViews.firstMatch.swipeUp() }
         description.tap()
         description.typeText(unique)
-        app.toolbars.buttons["Done"].tap()
-        app.buttons["Save Transaction"].tap()
+        // The preceding recording showed the keyboard still open and only "Si"
+        // typed even though XCTest reported success. Verify the actual text and
+        // complete only a verified partial prefix, never accept a partial note.
+        if let actual = description.value as? String, !actual.isEmpty,
+           actual != unique, unique.hasPrefix(actual) {
+            description.typeText(String(unique.dropFirst(actual.count)))
+        }
+        XCTAssertEqual(description.value as? String, unique)
+        dismissVisibleEditorKeyboard(app)
+        let saveTransaction = app.buttons["Save Transaction"]
+        for _ in 0..<4 where !saveTransaction.isHittable { app.swipeUp() }
+        XCTAssertTrue(saveTransaction.waitForExistence(timeout: 8))
+        XCTAssertTrue(saveTransaction.isEnabled && saveTransaction.isHittable)
+        saveTransaction.tap()
         XCTAssertTrue(total.waitForExistence(timeout: 8))
         XCTAssertNotEqual(total.label, startingBalance)
 
@@ -886,7 +929,8 @@ final class PreviewUITests: XCTestCase {
     @MainActor
     func testAccountAndSettingsEditors() {
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY"]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage2ResidualAccount." + UUID().uuidString]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Accounts"].tap()
@@ -939,7 +983,9 @@ final class PreviewUITests: XCTestCase {
         app.buttons["Add Recurring Transaction"].tap()
         XCTAssertTrue(app.navigationBars["Add Recurring Transaction"].waitForExistence(timeout: 5))
         capture("28-recurring")
-        XCTAssertFalse(app.buttons["Save"].isEnabled)
+        let saveRecurring = app.buttons["Save Recurring Plan"]
+        XCTAssertTrue(saveRecurring.waitForExistence(timeout: 8))
+        XCTAssertFalse(saveRecurring.isEnabled)
         app.navigationBars["Add Recurring Transaction"].buttons["Close"].tap()
         app.navigationBars["Recurring Transactions"].buttons["Close"].tap()
         let mode = app.buttons["settings.Operating Mode"]
@@ -1193,6 +1239,30 @@ final class PreviewUITests: XCTestCase {
         }
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "Account keyboard remains visible")
+    }
+
+    // The two transaction/shortcut recordings show a real visible Done control,
+    // but the Intel runner missed its action. Retain the keyboard-closed
+    // requirement and use the live Done control, with one interactive-scroll
+    // fallback supported by both editors.
+    @MainActor
+    private func dismissVisibleEditorKeyboard(_ app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        func keyboardClosed(timeout: TimeInterval) -> Bool {
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+            return XCTWaiter.wait(for: [closed], timeout: timeout) == .completed
+        }
+        let done = app.buttons.matching(NSPredicate(format: "label == %@", "Done")).firstMatch
+        if done.waitForExistence(timeout: 5), done.isHittable {
+            done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if keyboardClosed(timeout: 8) { return }
+        }
+        if keyboard.exists { app.swipeUp() }
+        if !keyboardClosed(timeout: 12) {
+            capture("editor-keyboard-not-dismissed")
+            XCTFail("The editor keyboard remains visible after Done and an interactive scroll.")
+        }
     }
 
     @MainActor
