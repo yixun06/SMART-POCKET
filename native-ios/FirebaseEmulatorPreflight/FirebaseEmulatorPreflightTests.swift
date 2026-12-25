@@ -40,7 +40,17 @@ final class FirebaseEmulatorPreflightTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = Stage1Store(defaults: defaults)
-        let original = try store.load()
+        // Match SmartPocketApp.onAppear: a fresh persisted ledger must complete
+        // its existing category/shortcut/budget/recurrence initialization
+        // before the user can open the cloud backup and restore.
+        var original = try store.load()
+        if original.categories == nil { try original.initializeCategories() }
+        if original.shortcuts == nil { try original.initializeShortcuts(seedPreviewExamples: true) }
+        if original.monthlyBudgets == nil { try original.initializeBudgets() }
+        if original.recurringPlans == nil { try original.initializeRecurrences() }
+        try store.save(original)
+        XCTAssertEqual(try store.load(), original)
+        _ = try Stage1NativeBackup(ledger: original).validated()
         let originalBytes = try XCTUnwrap(defaults.data(forKey: Stage1Store.key))
         let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
 
