@@ -13,7 +13,7 @@ The local candidate is based on preview commit `57d6d0e950035aed3eb83b7971cdc07f
 
 ## Firebase emulator preflight
 
-Use an iOS 26+ iPhone simulator, XcodeGen, Node.js 22 and Firebase CLI 15.0.0 with Java 21. Set `DEVICE` to the simulator UDID and run `bash native-ios/firebase-emulator-preflight.sh` from the checkout. The script uses the Firebase 13.3.0 overlay and an unsigned simulator build. It refuses conflicting project or host configuration and a candidate SDK plist. Auth and Firestore use only `demo-smart-pocket` and `127.0.0.1`, with the checked-in owner rules.
+Use an iOS 26+ iPhone simulator, XcodeGen, Node.js 22 and Firebase CLI 15.0.0 with Java 21. Set `DEVICE` to the simulator UDID and run `bash native-ios/firebase-emulator-preflight.sh` from the checkout. The script first probes emulator readiness over Mac host loopback. It then generates a temporary Xcode project with a dedicated iOS Simulator app host for the Firebase 13.3.0 XCTest unit bundle. The host uses simulator ad hoc signing and has its own loopback transport settings. It refuses conflicting project or host configuration and a candidate SDK plist. Auth and Firestore use only `demo-smart-pocket` and `127.0.0.1`, with the checked-in owner rules.
 
 After approval to publish, put `[firebase-emulator-preflight]` in the head commit message to select this single Mac test and the SDK build it requires. Ordinary unmarked pushes continue through the existing regression jobs.
 

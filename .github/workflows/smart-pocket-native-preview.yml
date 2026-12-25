@@ -22,6 +22,7 @@ jobs:
           mkdir -p "$package/Sources/LedgerCore" "$package/Tests/LedgerCoreTests"
           cp native-ios/Sources/Stage1Ledger.swift native-ios/Sources/FlutterCloudBackup.swift "$package/Sources/LedgerCore/"
           { printf '@testable import LedgerCore\nimport Foundation\n'; cat native-ios/PreviewUITests/Stage1LedgerTests.swift; } > "$package/Tests/LedgerCoreTests/Stage1LedgerTests.swift"
+          cp native-ios/PreviewUITests/FlutterSchema2BackupFixture.swift "$package/Tests/LedgerCoreTests/"
           cat > "$package/Package.swift" <<'SWIFT'
           // swift-tools-version: 5.9
           import PackageDescription

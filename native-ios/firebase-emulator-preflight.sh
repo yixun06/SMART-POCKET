@@ -64,7 +64,6 @@ fi
 work="$(mktemp -d)"
 export DEVICE
 export PREFLIGHT_WORK="$work"
-export PREFLIGHT_PROJECT="$candidate/SmartPocketFirebaseCandidate.xcodeproj"
 export XDG_CONFIG_HOME="$work/config"
 export CI=true
 unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS
@@ -81,40 +80,30 @@ if [[ "$PREFLIGHT_HOST_ONLY" == 1 ]]; then
   exit 0
 fi
 
-mkdir -p "$candidate/LocalFirebase"
-(cd "$candidate" && xcodegen generate --spec project-firebase.yml)
+# Generate the dedicated project and its host plist in a temporary directory.
+project_dir="$work/project"
+mkdir -p "$project_dir"
+cp "$candidate/project-firebase-emulator.yml" "$project_dir/project.yml"
+for directory in Sources PreviewUITests FirebaseEmulatorPreflight; do
+  ln -s "$candidate/$directory" "$project_dir/$directory"
+done
+(cd "$project_dir" && xcodegen generate)
+
 xcrun simctl bootstatus "$DEVICE" -b
-xcodebuild -project "$PREFLIGHT_PROJECT" -scheme SmartPocketNative \
-  -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$work/build" \
-  CODE_SIGNING_ALLOWED=NO build-for-testing
-
-# Scope the cleartext loopback exception to the unsigned simulator XCTest runner.
-runner="$(find "$work/build/Build/Products" -name 'SmartPocketPreviewUITests-Runner.app' -type d -print)"
-test -f "$runner/Info.plist"
-# XCTest can generate NSAppTransportSecurity itself. Merge rather than adding
-# the same dictionary twice. Only the test runner is changed, never the app.
-python3 - "$runner/Info.plist" <<'PY'
-import pathlib
-import plistlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-with path.open("rb") as f:
-    info = plistlib.load(f)
-ats = info.setdefault("NSAppTransportSecurity", {})
-if not isinstance(ats, dict):
-    raise SystemExit("Unexpected XCTest transport security configuration")
-ats["NSAllowsLocalNetworking"] = True
-with path.open("wb") as f:
-    plistlib.dump(info, f, sort_keys=False)
-PY
-
-xcodebuild -project "$PREFLIGHT_PROJECT" -scheme SmartPocketNative \
-  -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$work/build" \
+build_args=(
+  -project "$project_dir/SmartPocketFirebaseEmulator.xcodeproj"
+  -scheme SmartPocketFirebaseEmulator -configuration Debug
+  -destination "platform=iOS Simulator,id=$DEVICE"
+  -derivedDataPath "$work/build"
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual
+  DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+)
+xcodebuild "${build_args[@]}" build-for-testing
+xcodebuild "${build_args[@]}" \
   -parallel-testing-enabled NO -test-timeouts-enabled YES \
   -default-test-execution-time-allowance 180 -maximum-test-execution-time-allowance 240 \
-  -only-testing:SmartPocketPreviewUITests/FirebaseEmulatorPreflightTests/testLatestBackupOwnerRulesAndLocalRestore \
-  CODE_SIGNING_ALLOWED=NO test-without-building
+  -only-testing:SmartPocketFirebaseEmulatorTests/FirebaseEmulatorPreflightTests/testLatestBackupOwnerRulesAndLocalRestore \
+  test-without-building
 BASH
 
 touch "$work/emulator-start"

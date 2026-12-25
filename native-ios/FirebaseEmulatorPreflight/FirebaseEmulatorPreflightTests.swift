@@ -1,13 +1,15 @@
-#if SMART_POCKET_FIREBASE_EMULATOR_TEST && targetEnvironment(simulator)
 import CoreFoundation
 import Foundation
 import XCTest
+@testable import SmartPocketFirebaseEmulatorHost
 
 final class FirebaseEmulatorPreflightTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
     @MainActor
     func testLatestBackupOwnerRulesAndLocalRestore() async throws {
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.yixun.smartpocket.firebaseemulatorhost")
+        XCTAssertNil(Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist"))
         XCTAssertThrowsError(try FirebaseFlutterBackupSource.openEmulator(projectID: "smart-pocket-a58e0"))
         XCTAssertThrowsError(try FirebaseFlutterBackupSource.openEmulator(authHost: "192.0.2.1:9099"))
         XCTAssertThrowsError(try FirebaseFlutterBackupSource.openEmulator(firestoreHost: "192.0.2.1:8080"))
@@ -205,4 +207,3 @@ final class FirebaseEmulatorPreflightTests: XCTestCase {
         }
     }
 }
-#endif

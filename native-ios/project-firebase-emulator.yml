@@ -1,0 +1,75 @@
+name: SmartPocketFirebaseEmulator
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  transitivelyLinkDependencies: false
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk.git
+    exactVersion: 13.3.0
+settings:
+  base:
+    SUPPORTED_PLATFORMS: iphonesimulator
+    SWIFT_VERSION: "5.0"
+targets:
+  SmartPocketFirebaseEmulatorHost:
+    type: application
+    platform: iOS
+    sources:
+      - FirebaseEmulatorPreflight/HostApp.swift
+      - Sources/Stage1Ledger.swift
+      - Sources/FlutterCloudBackup.swift
+      - Sources/MonthlyReportPDF.swift
+      - Sources/NativeBackupDocument.swift
+      - Sources/FirebaseFlutterBackupSource.swift
+    info:
+      path: EmulatorHost-Info.plist
+      properties:
+        FirebaseAppDelegateProxyEnabled: false
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            "127.0.0.1":
+              NSExceptionAllowsInsecureHTTPLoads: true
+    dependencies:
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+    settings:
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: "YES"
+          ENABLE_DEBUG_DYLIB: "NO"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG SMART_POCKET_FIREBASE_BACKUP"
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.firebaseemulatorhost
+        GENERATE_INFOPLIST_FILE: "NO"
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.1.0"
+        OTHER_LDFLAGS: "$(inherited) -ObjC"
+  SmartPocketFirebaseEmulatorTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - FirebaseEmulatorPreflight/FirebaseEmulatorPreflightTests.swift
+      - PreviewUITests/FlutterSchema2BackupFixture.swift
+    dependencies:
+      - target: SmartPocketFirebaseEmulatorHost
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.firebaseemulatorhost.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  SmartPocketFirebaseEmulator:
+    build:
+      targets:
+        SmartPocketFirebaseEmulatorHost: all
+    test:
+      config: Debug
+      targets: [SmartPocketFirebaseEmulatorTests]
