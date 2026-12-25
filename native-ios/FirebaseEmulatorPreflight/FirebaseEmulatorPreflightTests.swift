@@ -88,6 +88,71 @@ final class FirebaseEmulatorPreflightTests: XCTestCase {
         XCTAssertEqual(after, before, "Backup collection contents and update times changed")
     }
 
+    @MainActor
+    func testSeededGoogleProviderKeepsOriginalUIDAndOwnerBoundary() async throws {
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.yixun.smartpocket.firebaseemulatorhost")
+        XCTAssertNil(Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist"))
+        let (a, aGoogleToken) = try await createGoogleFixture("a")
+        let (b, bGoogleToken) = try await createGoogleFixture("b")
+        XCTAssertNotEqual(a.uid, b.uid)
+        try await seed("a-latest", for: a, at: "2026-12-24T12:00:00Z", timeout: 30)
+        try await seed("z-older", for: a, at: "2026-12-23T12:00:00Z")
+        let before = try await snapshot(a)
+        try await assertWrongOwnerDenied(owner: a, reader: b)
+        let source = try FirebaseFlutterBackupSource.openEmulator()
+        defer { try? source.signOut() }
+
+        let uidA = try await source.signInSeededGoogleFixture(idToken: aGoogleToken, expectedUID: a.uid)
+        XCTAssertEqual(uidA, a.uid)
+        let latest = try await source.latestBackup()
+        XCTAssertEqual(latest?.id, "a-latest")
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let loaded = try await FlutterCloudBackupPreview.load(from: source, for: uidA, sourceTimeZone: utc)
+        let review = try XCTUnwrap(loaded)
+        XCTAssertEqual(review.summary.totalMinor, 5700)
+        XCTAssertEqual(review.summary.accountCount, 2)
+        XCTAssertEqual(review.summary.transactionCount, 4)
+
+        // Another existing Google identity must not be mistaken for A.
+        do {
+            _ = try await source.signInSeededGoogleFixture(idToken: bGoogleToken, expectedUID: a.uid)
+            XCTFail("Wrong Google UID was accepted.")
+        } catch {
+            XCTAssertNil(source.currentUID)
+        }
+        let uidB = try await source.signInSeededGoogleFixture(idToken: bGoogleToken, expectedUID: b.uid)
+        XCTAssertEqual(uidB, b.uid)
+        let backupB = try await source.latestBackup()
+        XCTAssertNil(backupB)
+        try source.signOut()
+        XCTAssertNil(source.currentUID)
+        let after = try await snapshot(a)
+        XCTAssertEqual(before, after, "Google fixture read changed owner backup contents or update times")
+    }
+
+    private func createGoogleFixture(_ label: String) async throws -> (User, String) {
+        let subject = "fixture-google-" + label + "-" + UUID().uuidString.lowercased()
+        let email = subject + "@example.invalid"
+        let fixture: [String: Any] = ["sub": subject, "email": email, "email_verified": true]
+        let tokenData = try JSONSerialization.data(withJSONObject: fixture, options: .sortedKeys)
+        let googleToken = try XCTUnwrap(String(data: tokenData, encoding: .utf8))
+        var post = URLComponents()
+        post.queryItems = [
+            URLQueryItem(name: "id_token", value: googleToken),
+            URLQueryItem(name: "providerId", value: "google.com")
+        ]
+        let result = try await request(
+            "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=demo-placeholder",
+            stage: "Google provider demo fixture", method: "POST",
+            body: ["postBody": try XCTUnwrap(post.percentEncodedQuery), "requestUri": "http://localhost", "returnSecureToken": true]
+        )
+        let uid = try XCTUnwrap(result["localId"] as? String)
+        XCTAssertFalse(uid.isEmpty || uid.contains("/"))
+        XCTAssertEqual(result["isNewUser"] as? Bool, true)
+        let user = try User(uid: uid, email: email, password: "", token: XCTUnwrap(result["idToken"] as? String))
+        return (user, googleToken)
+    }
+
     private struct User {
         let uid: String
         let email: String

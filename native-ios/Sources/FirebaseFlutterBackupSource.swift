@@ -70,17 +70,19 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
         }
         firestore.settings = settings
 
-        let source = FirebaseFlutterBackupSource(auth: auth, firestore: firestore)
+        let source = FirebaseFlutterBackupSource(auth: auth, firestore: firestore, isolatedEmulator: emulator)
         shared = source
         return source
     }
 
     private let auth: Auth
     private let firestore: Firestore
+    private let isolatedEmulator: Bool
 
-    private init(auth: Auth, firestore: Firestore) {
+    private init(auth: Auth, firestore: Firestore, isolatedEmulator: Bool) {
         self.auth = auth
         self.firestore = firestore
+        self.isolatedEmulator = isolatedEmulator
     }
 
     var currentUID: String? {
@@ -94,6 +96,36 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
         guard currentUID == result.user.uid else { throw FlutterCloudBackupError.sessionChanged }
         return result.user.uid
     }
+
+    // Synthetic provider acceptance only. This cannot be used to authenticate
+    // against the live Firebase project, and is excluded from device builds.
+    #if DEBUG && targetEnvironment(simulator)
+    func signInSeededGoogleFixture(idToken: String, expectedUID: String) async throws -> String {
+        guard isolatedEmulator, !expectedUID.isEmpty, !expectedUID.contains("/"),
+              let bytes = idToken.data(using: .utf8),
+              let fixture = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
+              let subject = fixture["sub"] as? String, subject.hasPrefix("fixture-google-"),
+              let email = fixture["email"] as? String, email.hasSuffix("@example.invalid"),
+              fixture["email_verified"] as? Bool == true else {
+            throw FlutterCloudBackupError.unavailable
+        }
+        try signOut()
+        // The Auth emulator supports a mock Google ID token without an access token.
+        // Use the pinned SDK's optional access-token initializer, not an empty token.
+        let credential = OAuthProvider.credential(withProviderID: GoogleAuthProvider.id,
+                                                  idToken: idToken, accessToken: nil)
+        let result = try await auth.signIn(with: credential)
+        guard result.additionalUserInfo?.isNewUser == false,
+              result.user.uid == expectedUID, currentUID == expectedUID,
+              result.user.providerData.contains(where: {
+                  $0.providerID == GoogleAuthProvider.id && $0.uid == subject
+              }) else {
+            try signOut()
+            throw FlutterCloudBackupError.sessionChanged
+        }
+        return result.user.uid
+    }
+    #endif
 
     func signOut() throws { try auth.signOut() }
 

@@ -27,6 +27,10 @@ The existing importer interprets dates using the current device time zone, as in
 
 Google sign-in is a separate implementation step. Flutter obtains Google tokens and exchanges them for a Firebase credential. On iOS use Google's platform SDK with the approved iOS OAuth client, callback scheme and Firebase credential exchange. First establish an existing-account-only flow that prevents first-time provisioning, since generic federated Firebase sign-in can create a user. Resolve provider linking through the already authenticated existing account and require verified UID continuity before reading any backup. Email matching alone does not establish UID continuity.
 
+### Synthetic Google provider continuity preflight
+
+The focused marker `[firebase-emulator-preflight] [google-provider-preflight]` selects the new app-hosted SDK test; the original email/password restore gate remains the default. The synthetic test registers two independently generated Google provider subjects in the fixed loopback Auth emulator, obtains their original emulator Firebase UIDs, checks owner-only Firestore rules, then signs in via a mock ID token using the real pinned Apple SDK. The source validates the original UID and Google provider subject before reading the backup, rejects a different owner's credential, and checks that owner documents are unchanged. It is limited to a debug simulator using the isolated demo project; it is not real Google OAuth, does not accept a real token, and does not alter the live app's sign-in path. Device OAuth configuration, account provisioning policy and live acceptance remain separate gates.
+
 ## Requirements before two-way sync
 
 1. Keep the original `users/{uid}` namespace and the literal Firestore collection and document IDs. The native import archive retains original IDs alongside native UUID mappings. Use the original IDs for references and mutations, including special IDs such as `default_cash`, `asset_profiles/main`, budget `YYYY-MM` keys and recurring receipts keyed as `{planId}_{dayKey}_v{version}`. The archive is a snapshot, not a write payload.

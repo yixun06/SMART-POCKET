@@ -114,4 +114,11 @@ jobs:
         run: bash native-ios/firebase-simulator-keychain-probe.sh
       - name: Compile Firebase 13.3.0 and run the emulator acceptance
         if: "!contains(github.event.head_commit.message, '[firebase-host-only]')"
-        run: bash native-ios/firebase-emulator-preflight.sh
+        env:
+          GOOGLE_ONLY: ${{ contains(github.event.head_commit.message, '[google-provider-preflight]') }}
+        run: |
+          if [[ "$GOOGLE_ONLY" == "true" ]]; then
+            bash native-ios/firebase-emulator-preflight.sh --google-only
+          else
+            bash native-ios/firebase-emulator-preflight.sh
+          fi
