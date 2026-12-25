@@ -53,7 +53,15 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           brew install xcodegen
           xcodegen generate
-          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/smart-pocket-build" CODE_SIGNING_ALLOWED=NO build
+      - name: Verify compiled iOS app icon
+        if: contains(github.event.head_commit.message, '[app-icon-preflight]')
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/smart-pocket-build/Build/Products/Debug-iphoneos/SmartPocketNative.app"
+          test -f "$app/Assets.car"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$app/Info.plist" | grep -Fx AppIcon
+          echo "Compiled Smart Pocket app icon verified"
       - name: Compile optional Firebase overlay without real config or signing
         if: contains(github.event.head_commit.message, '[firebase-backup-preflight]')
         working-directory: native-ios
