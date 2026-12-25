@@ -111,13 +111,20 @@ final class PreviewUITests: XCTestCase {
     // Select the real saved document from Browse instead of assuming Recents indexes it.
     @MainActor
     private func openSavedJSON(in app: XCUIApplication, prefix: String, verifyFlutterSelection: Bool = false) throws {
-        // Only the Flutter acceptance needs the strengthened selector. The native
-        // backup flow already passed through the unchanged Files interaction.
+        // iOS Files reports the exact filename/type as the cell identifier;
+        // its visible label also contains a time and file size. Match the
+        // stable identifier documented in the actual simulator AX attachment.
+        let flutterCells = app.cells.matching(NSPredicate(format: "identifier == %@", prefix + ".json, json"))
         let file = verifyFlutterSelection
-            ? app.cells.matching(NSPredicate(format: "label == %@ OR label == %@", prefix + ".json, json", prefix + ".json")).firstMatch
+            ? flutterCells.firstMatch
             : app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
         func selectFile() throws {
             guard verifyFlutterSelection else { file.tap(); return }
+            guard flutterCells.count == 1 else {
+                capture("flutter-picker-file-not-unique")
+                XCTFail("Expected exactly one exported Flutter JSON cell.")
+                throw NSError(domain: "FilesAcceptance", code: 5)
+            }
             let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: file)
             guard XCTWaiter.wait(for: [hittable], timeout: 12) == .completed else {
                 capture("flutter-picker-file-not-hittable")
