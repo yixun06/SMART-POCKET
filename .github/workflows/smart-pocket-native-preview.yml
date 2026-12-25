@@ -2,7 +2,7 @@ name: SwiftUI iOS compile
 on:
   push:
     branches: [preview/smart-pocket-swiftui]
-    paths: ['native-ios/**', '.github/workflows/smart-pocket-native-preview.yml', '.github/scripts/xcode-crash-summary.py', '.github/scripts/check-swift-utf8.py']
+    paths: ['native-ios/**', 'firebase.emulator.json', '.github/workflows/smart-pocket-native-preview.yml', '.github/scripts/xcode-crash-summary.py', '.github/scripts/check-swift-utf8.py']
 permissions:
   contents: read
 jobs:
@@ -32,6 +32,7 @@ jobs:
           SWIFT
           swift test --package-path "$package"
   ios-compile:
+    if: "!contains(github.event.head_commit.message, '[firebase-emulator-preflight]')"
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel
     timeout-minutes: 40
@@ -74,3 +75,27 @@ jobs:
           path: ${{ runner.temp }}/xcode-crash-reports
           if-no-files-found: warn
           retention-days: 7
+  firebase-emulator-preflight:
+    if: contains(github.event.head_commit.message, '[firebase-emulator-preflight]')
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare emulator and simulator tools
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          npm install --prefix "$RUNNER_TEMP/firebase-emulator-tools" firebase-tools@15.0.0
+          echo "$RUNNER_TEMP/firebase-emulator-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          xcrun simctl list devices available --json | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; phones=[d for runtime, entries in devices.items() if "iOS-" in runtime and int(runtime.split("iOS-")[-1].split("-")[0]) >= 26 for d in entries if d["name"].startswith("iPhone") and d["isAvailable"]]; assert phones, "No iOS 26+ iPhone simulator"; print("DEVICE=" + phones[0]["udid"])' >> "$GITHUB_ENV"
+      - name: Compile Firebase 13.3.0 and run the emulator acceptance
+        run: bash native-ios/firebase-emulator-preflight.sh

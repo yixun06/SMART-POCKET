@@ -14,7 +14,9 @@ targets:
         FirebaseAppDelegateProxyEnabled: false
         UILaunchScreen: {}
     sources:
-      - path: LocalFirebase/GoogleService-Info.plist
+      # Enumerate the directory, not a missing optional file: XcodeGen otherwise emits a build input.
+      - path: LocalFirebase
+        includes: [GoogleService-Info.plist]
         optional: true
         buildPhase: resources
     dependencies:
@@ -29,4 +31,18 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.nativepreview
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SMART_POCKET_FIREBASE_BACKUP"
+        OTHER_LDFLAGS: "$(inherited) -ObjC"
+  SmartPocketPreviewUITests:
+    sources:
+      - path: Sources/FirebaseFlutterBackupSource.swift
+    dependencies:
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SMART_POCKET_FIREBASE_BACKUP SMART_POCKET_FIREBASE_EMULATOR_TEST"
         OTHER_LDFLAGS: "$(inherited) -ObjC"

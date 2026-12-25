@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   preview:
-    if: "!contains(github.event.head_commit.message, '[firebase-backup-preflight]')"
+    if: "!contains(github.event.head_commit.message, '[firebase-backup-preflight]') && !contains(github.event.head_commit.message, '[firebase-emulator-preflight]')"
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel
     timeout-minutes: ${{ contains(github.event.head_commit.message, '[residual-ui-preflight]') && 55 || (contains(github.event.head_commit.message, '[category-preflight]') || contains(github.event.head_commit.message, '[shortcut-preflight]') || contains(github.event.head_commit.message, '[budget-preflight]') || contains(github.event.head_commit.message, '[recurring-preflight]') || contains(github.event.head_commit.message, '[backup-preflight]') || contains(github.event.head_commit.message, '[flutter-import-preflight]') || contains(github.event.head_commit.message, '[cloud-fixture-preflight]') || contains(github.event.head_commit.message, '[report-preflight]')) && 45 || 120 }}

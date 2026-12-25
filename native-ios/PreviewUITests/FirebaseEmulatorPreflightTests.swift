@@ -1,0 +1,180 @@
+#if SMART_POCKET_FIREBASE_EMULATOR_TEST && targetEnvironment(simulator)
+import CoreFoundation
+import Foundation
+import XCTest
+
+final class FirebaseEmulatorPreflightTests: XCTestCase {
+    override func setUpWithError() throws { continueAfterFailure = false }
+
+    @MainActor
+    func testLatestBackupOwnerRulesAndLocalRestore() async throws {
+        XCTAssertThrowsError(try FirebaseFlutterBackupSource.openEmulator(projectID: "smart-pocket-a58e0"))
+        XCTAssertThrowsError(try FirebaseFlutterBackupSource.openEmulator(authHost: "192.0.2.1:9099"))
+        XCTAssertThrowsError(try FirebaseFlutterBackupSource.openEmulator(firestoreHost: "192.0.2.1:8080"))
+        let source = try FirebaseFlutterBackupSource.openEmulator()
+        defer { try? source.signOut() }
+
+        let a = try await createUser("a")
+        let b = try await createUser("b")
+        XCTAssertNotEqual(a.uid, b.uid)
+
+        // Put the newer backup first and give it the earlier document ID.
+        try await seed("a-latest", for: a, at: "2026-12-24T12:00:00Z")
+        try await seed("z-older", for: a, at: "2026-12-23T12:00:00Z")
+        let before = try await snapshot(a)
+        try await assertWrongOwnerDenied(owner: a, reader: b)
+
+        let uidB = try await source.signIn(email: b.email, password: b.password)
+        XCTAssertEqual(uidB, b.uid)
+        let backupB = try await source.latestBackup()
+        XCTAssertNil(backupB)
+
+        let uidA = try await source.signIn(email: a.email, password: a.password)
+        XCTAssertEqual(uidA, a.uid)
+        let latest = try await source.latestBackup()
+        XCTAssertEqual(latest?.id, "a-latest")
+
+        let suite = "FirebaseEmulatorPreflight." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Stage1Store(defaults: defaults)
+        let original = try store.load()
+        let originalBytes = try XCTUnwrap(defaults.data(forKey: Stage1Store.key))
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+
+        // Cancel by discarding the review, without invoking the restore callback.
+        do {
+            let loaded = try await FlutterCloudBackupPreview.load(from: source, for: uidA, sourceTimeZone: utc)
+            let review = try XCTUnwrap(loaded)
+            XCTAssertEqual(review.summary.accountCount, 2)
+            XCTAssertEqual(review.summary.transactionCount, 4)
+            XCTAssertEqual(review.summary.totalMinor, 5700)
+            XCTAssertEqual(review.summary.exportedAt, ISO8601DateFormatter().date(from: "2026-12-24T12:00:00Z"))
+            let ids = try XCTUnwrap(review.backup.ledger.flutterMigrationArchive?.sourceIDs["accounts"])
+            let cash = try XCTUnwrap(ids["cash"])
+            let savings = try XCTUnwrap(ids["saving"])
+            XCTAssertEqual(try review.backup.ledger.balances(), [cash: 1950, savings: 3750])
+        }
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.key), originalBytes)
+        XCTAssertNil(defaults.data(forKey: Stage1Store.preRestoreRecoveryKey))
+
+        let loaded = try await FlutterCloudBackupPreview.load(from: source, for: uidA, sourceTimeZone: utc)
+        let review = try XCTUnwrap(loaded)
+        let result = try review.confirm(using: source, replacing: original) { backup, expected in
+            do {
+                _ = try store.restoreNativeBackup(backup, replacing: expected)
+                return nil
+            } catch {
+                return String(describing: error)
+            }
+        }
+        XCTAssertNil(result)
+        XCTAssertEqual(try store.load(), review.backup.ledger)
+        XCTAssertEqual(defaults.data(forKey: Stage1Store.preRestoreRecoveryKey), originalBytes)
+
+        let after = try await snapshot(a)
+        XCTAssertEqual(after, before, "Backup collection contents and update times changed")
+    }
+
+    private struct User {
+        let uid: String
+        let email: String
+        let password: String
+        let token: String
+    }
+
+    private let documents = "http://127.0.0.1:8080/v1/projects/demo-smart-pocket/databases/(default)/documents"
+    private let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+
+    private func createUser(_ label: String) async throws -> User {
+        let email = "fixture-\(label)-\(UUID().uuidString.lowercased())@example.invalid"
+        let password = UUID().uuidString
+        let json = try await request(
+            "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo-placeholder",
+            method: "POST", body: ["email": email, "password": password, "returnSecureToken": true]
+        )
+        let uid = try XCTUnwrap(json["localId"] as? String)
+        XCTAssertFalse(uid.isEmpty || uid.contains("/"))
+        return try User(uid: uid, email: email, password: password, token: XCTUnwrap(json["idToken"] as? String))
+    }
+
+    private func seed(_ id: String, for owner: User, at timestamp: String) async throws {
+        var payload = flutterSchema2BackupFixture(uid: owner.uid)
+        payload["exported_at"] = timestamp
+        let fields: [String: Any] = [
+            "_id": ["stringValue": id],
+            "user_id": ["stringValue": owner.uid],
+            "created_at": ["timestampValue": timestamp],
+            "updated_at": ["timestampValue": timestamp],
+            "schema_version": ["integerValue": "2"],
+            "account_count": ["integerValue": "2"],
+            "transaction_count": ["integerValue": "4"],
+            "payload": try firestoreValue(payload)
+        ]
+        _ = try await request("\(documents)/users/\(owner.uid)/backups?documentId=\(id)",
+                              method: "POST", token: owner.token, body: ["fields": fields])
+    }
+
+    private func assertWrongOwnerDenied(owner: User, reader: User) async throws {
+        let response = try await request("\(documents)/users/\(owner.uid):runQuery",
+                                         method: "POST", token: reader.token, body: ["structuredQuery": [
+            "from": [["collectionId": "backups"]],
+            "orderBy": [["field": ["fieldPath": "created_at"], "direction": "DESCENDING"]],
+            "limit": 1
+        ]], status: 403)
+        XCTAssertEqual((response["error"] as? [String: Any])?["status"] as? String, "PERMISSION_DENIED")
+    }
+
+    private func snapshot(_ owner: User) async throws -> Data {
+        let result = try await request("\(documents)/users/\(owner.uid)/backups?orderBy=__name__", token: owner.token)
+        let backups = try XCTUnwrap(result["documents"] as? [[String: Any]])
+        XCTAssertEqual(backups.count, 2)
+        for backup in backups { XCTAssertNotNil(backup["updateTime"]) }
+        return try JSONSerialization.data(withJSONObject: result, options: .sortedKeys)
+    }
+
+    private func request(_ address: String, method: String = "GET", token: String? = nil,
+                         body: [String: Any]? = nil, status: Int = 200) async throws -> [String: Any] {
+        let url = try XCTUnwrap(URL(string: address))
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpMethod = method
+        if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await session.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status, "\(method) emulator request")
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func firestoreValue(_ value: Any) throws -> [String: Any] {
+        switch value {
+        case let map as [String: Any]:
+            return ["mapValue": ["fields": try map.mapValues(firestoreValue)]]
+        case let array as [Any]:
+            return ["arrayValue": ["values": try array.map(firestoreValue)]]
+        case let string as String:
+            return ["stringValue": string]
+        case let number as NSNumber:
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return ["booleanValue": number.boolValue]
+            }
+            if ["f", "d"].contains(String(cString: number.objCType)) {
+                return ["doubleValue": number.doubleValue]
+            }
+            return ["integerValue": number.stringValue]
+        default:
+            throw FlutterCloudBackupError.invalidBackup
+        }
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+}
+#endif

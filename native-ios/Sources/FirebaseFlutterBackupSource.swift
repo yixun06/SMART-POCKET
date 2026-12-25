@@ -34,20 +34,29 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     }
 
     static func open() throws -> FirebaseFlutterBackupSource {
-        guard isAvailable else { throw FlutterCloudBackupError.unavailable }
-        if let shared { return shared }
-        let options: FirebaseOptions
-        let emulator = usesEmulators
-        if emulator {
-            options = FirebaseOptions(googleAppID: "1:1234567890:ios:0000000000000000", gcmSenderID: "1234567890")
-            options.projectID = demoProject
-            options.apiKey = "demo-placeholder"
-        } else {
-            guard let live = liveOptions() else { throw FlutterCloudBackupError.unavailable }
-            options = live
-        }
+        if emulatorRequested { return try openEmulator() }
+        guard let options = liveOptions() else { throw FlutterCloudBackupError.unavailable }
+        return try configure(options, name: "flutter-backup", emulator: false)
+    }
 
-        let name = emulator ? demoProject : "flutter-backup"
+    static func openEmulator(projectID: String = "demo-smart-pocket",
+                             authHost: String = "127.0.0.1:9099",
+                             firestoreHost: String = "127.0.0.1:8080") throws -> FirebaseFlutterBackupSource {
+        #if DEBUG && targetEnvironment(simulator)
+        guard projectID == demoProject, authHost == "127.0.0.1:9099",
+              firestoreHost == "127.0.0.1:8080" else { throw FlutterCloudBackupError.unavailable }
+        let options = FirebaseOptions(googleAppID: "1:1234567890:ios:0000000000000000", gcmSenderID: "1234567890")
+        options.projectID = projectID
+        options.apiKey = "demo-placeholder"
+        return try configure(options, name: demoProject, emulator: true)
+        #else
+        throw FlutterCloudBackupError.unavailable
+        #endif
+    }
+
+    private static func configure(_ options: FirebaseOptions, name: String, emulator: Bool) throws -> FirebaseFlutterBackupSource {
+        if let shared, FirebaseApp.app(name: name) != nil { return shared }
+        guard shared == nil else { throw FlutterCloudBackupError.unavailable }
         FirebaseApp.configure(name: name, options: options)
         guard let app = FirebaseApp.app(name: name) else { throw FlutterCloudBackupError.unavailable }
         let auth = Auth.auth(app: app)
