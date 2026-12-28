@@ -1,3 +1,6 @@
+#if SMART_POCKET_LIVE_READ_TRIAL && (!DEBUG || !targetEnvironment(simulator))
+#error("Live-read trial is restricted to the Debug iOS Simulator host.")
+#endif
 #if SMART_POCKET_FIREBASE_BACKUP
 import Foundation
 import FirebaseCore
@@ -34,6 +37,10 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     }
 
     private static func liveOptions() -> FirebaseOptions? {
+        #if SMART_POCKET_LIVE_READ_TRIAL
+        // No live configuration is ever loaded by this opt-in test host.
+        return nil
+        #else
         guard let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
               let options = FirebaseOptions(contentsOfFile: path),
               options.projectID == liveProject, Bundle.main.bundleIdentifier == options.bundleID else { return nil }
@@ -45,6 +52,7 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
               options.googleAppID == "1:992557937003:ios:d530dbee1b0d05dc095c2e" else { return nil }
         #endif
         return options
+        #endif
     }
 
     static func open() throws -> FirebaseFlutterBackupSource {
@@ -188,6 +196,9 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     #endif
 
     func signOut() throws {
+        #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_LIVE_READ_TRIAL
+        endFlutterReadTrial()
+        #endif
         #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
         acceptedDeviceUID = nil
         GIDSignIn.sharedInstance.signOut()
@@ -276,6 +287,73 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
             result[asset.stableKey] = png
         }
         return result
+    }
+    #endif
+
+
+    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_LIVE_READ_TRIAL
+    // Isolated PoC only. No physical/personal build can start this listener.
+    private var readProjection = FlutterReadProjection()
+    private var readListeners: [ListenerRegistration] = []
+    private var readAuthHandle: AuthStateDidChangeListenerHandle?
+    private var readObserver: ((FlutterReadProjection) -> Void)?
+
+    func endFlutterReadTrial() {
+        readProjection.clear() // queued callbacks from old subscriptions are ignored
+        for listener in readListeners { listener.remove() }
+        readListeners.removeAll()
+        if let handle = readAuthHandle { auth.removeStateDidChangeListener(handle) }
+        readAuthHandle = nil
+        let observer = readObserver
+        readObserver = nil
+        observer?(readProjection) // discard visible data even if no later callback arrives
+    }
+
+    func beginFlutterReadTrial(expectedUID: String, expectedGoogleSubject: String,
+                               onUpdate: @escaping (FlutterReadProjection) -> Void) throws {
+        endFlutterReadTrial()
+        guard isolatedEmulator,
+              expectedGoogleSubject.hasPrefix("fixture-google-"),
+              currentUID == expectedUID, let user = auth.currentUser,
+              user.providerData.contains(where: { $0.providerID == GoogleAuthProvider.id && $0.uid == expectedGoogleSubject }),
+              let generation = readProjection.start(owner: expectedUID)
+        else { throw FlutterCloudBackupError.sessionChanged }
+        readObserver = onUpdate
+        readAuthHandle = auth.addStateDidChangeListener { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self, self.readProjection.generation == generation else { return }
+                if self.currentUID != expectedUID || self.auth.currentUser?.providerData.contains(where: {
+                    $0.providerID == GoogleAuthProvider.id && $0.uid == expectedGoogleSubject
+                }) != true { self.endFlutterReadTrial() }
+            }
+        }
+        for c in FlutterReadCollection.allCases {
+            // ID ordering includes malformed legacy docs lacking datetime; limit+1 detects truncation.
+            let query = firestore.collection("users").document(expectedUID).collection(c.rawValue)
+                .order(by: FieldPath.documentID()).limit(to: FlutterReadProjection.cap + 1)
+            readListeners.append(query.addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
+                DispatchQueue.main.async {
+                    guard let self, self.readProjection.generation == generation else { return }
+                    guard self.currentUID == expectedUID,
+                          self.auth.currentUser?.providerData.contains(where: {
+                              $0.providerID == GoogleAuthProvider.id && $0.uid == expectedGoogleSubject
+                          }) == true else { self.endFlutterReadTrial(); return }
+                    var rows: [FlutterReadRow]?
+                    if let snapshot, error == nil {
+                        let mapped = snapshot.documents.compactMap {
+                            FlutterReadRow(uid: expectedUID, collection: c, documentID: $0.documentID, fields: $0.data())
+                        }
+                        if mapped.count == snapshot.documents.count { rows = mapped }
+                    }
+                    self.readProjection.accept(generation: generation, currentUID: self.currentUID, collection: c,
+                        cache: snapshot?.metadata.isFromCache ?? false,
+                        pending: snapshot?.metadata.hasPendingWrites ?? false,
+                        rows: rows, observedAt: Date())
+                    self.readObserver?(self.readProjection)
+                }
+            })
+        }
+        onUpdate(readProjection)
     }
     #endif
 

@@ -288,3 +288,155 @@ final class FirebaseEmulatorPreflightTests: XCTestCase {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator) && SMART_POCKET_LIVE_READ_TRIAL
+import FirebaseFirestore
+
+extension FirebaseEmulatorPreflightTests {
+    @MainActor
+    func testLiveReadProjectionSyntheticOwnerSwitch() async throws {
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.yixun.smartpocket.firebaselivereadtrial")
+        XCTAssertNil(Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist"))
+        XCTAssertNil(Bundle.main.url(forResource: "GoogleDeviceAcceptance", withExtension: "plist"))
+        XCTAssertThrowsError(try FirebaseFlutterBackupSource.open())
+        XCTAssertThrowsError(try FirebaseFlutterBackupSource.openEmulator(projectID: "smart-pocket-a58e0"))
+        XCTAssertThrowsError(try FirebaseFlutterBackupSource.openEmulator(firestoreHost: "192.0.2.1:8080"))
+        let (a, tokenA) = try await createGoogleFixture("read-a")
+        let (b, tokenB) = try await createGoogleFixture("read-b")
+        XCTAssertNotEqual(a.uid,b.uid)
+
+        func subject(_ token: String) throws -> String {
+            let value = try JSONSerialization.jsonObject(with: Data(token.utf8)) as? [String:Any]
+            return try XCTUnwrap(value?["sub"] as? String)
+        }
+        let subjectA = try subject(tokenA), subjectB = try subject(tokenB)
+        func url(_ user: User, _ path: String) -> String { "\(documents)/users/\(user.uid)/\(path)" }
+
+        // REST writes seed only the isolated synthetic owners. The actual
+        // Firebase iOS listener must never generate a financial write.
+        let accountA = url(a,"accounts/default_cash"), accountB = url(b,"accounts/default_cash")
+        func cash(_ owner: User, _ label: String, _ balance: Double) -> [String: Any] {
+            ["fields": ["_id": ["stringValue":"default_cash"], "user_id": ["stringValue":owner.uid],
+                        "name": ["stringValue":label], "balance":["doubleValue":balance],
+                        "type":["stringValue":"cash"], "future_field":["mapValue":["fields":["version":["integerValue":"2"]]]]]]
+        }
+        _ = try await request(accountA,stage:"seed synthetic cash A",method:"PATCH",token:a.token,body:cash(a,"Fixture A",100.5),timeout:30)
+        _ = try await request(accountB,stage:"seed synthetic cash B",method:"PATCH",token:b.token,body:cash(b,"Fixture B",3.25))
+        _ = try await request(url(a,"categories/fixture-food"),stage:"seed synthetic category",method:"PATCH",token:a.token,body:[
+            "fields":["_id":["stringValue":"fixture-food"],"name":["stringValue":"Fixture food"]]])
+        _ = try await request(url(a,"asset_profiles/main"),stage:"seed synthetic asset mode",method:"PATCH",token:a.token,body:[
+            "fields":["_id":["stringValue":"main"],"mode":["stringValue":"detailed"],"total_asset":["doubleValue":100.5]]])
+        _ = try await request(url(a,"transactions/legacy_no_date"),stage:"seed synthetic legacy row",method:"PATCH",token:a.token,body:[
+            "fields":["_id":["stringValue":"legacy_no_date"],"amount":["doubleValue":0.125]]])
+        _ = try await request(accountA,stage:"reject synthetic wrong owner",token:b.token,status:403)
+        func frozen(_ user: User) async throws -> Data {
+            var snapshots = [String:Any]()
+            for name in ["accounts","transactions","categories","asset_profiles"] {
+                snapshots[name] = try await request(url(user,name+"?orderBy=__name__"),stage:"read-only fixture snapshot",token:user.token)
+            }
+            return try JSONSerialization.data(withJSONObject:snapshots,options:.sortedKeys)
+        }
+        let seededA = try await frozen(a)
+        let seededB = try await frozen(b)
+        let source = try FirebaseFlutterBackupSource.openEmulator()
+        defer { try? source.signOut() }
+        var latest = FlutterReadProjection()
+        // Poll only UI-independent observed state, never a new Firestore request.
+        func waitFor(_ label: String, _ predicate: () -> Bool) async throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + 30
+            while !predicate() {
+                guard ProcessInfo.processInfo.systemUptime < deadline else {
+                    XCTFail("Projection did not reach \(label)"); throw FlutterCloudBackupError.invalidBackup
+                }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+        func rows(_ c: FlutterReadCollection) -> [FlutterReadRow] {
+            guard latest.slices[c]?.availability == .serverObserved else { return [] }
+            return latest.slices[c]?.rows ?? []
+        }
+        XCTAssertThrowsError(try source.beginFlutterReadTrial(expectedUID:a.uid,expectedGoogleSubject:subjectA,onUpdate:{ _ in }))
+        let uidA = try await source.signInSeededGoogleFixture(idToken:tokenA,expectedUID:a.uid,expectedGoogleSubject:subjectA)
+        XCTAssertEqual(uidA,a.uid)
+        XCTAssertThrowsError(try source.beginFlutterReadTrial(expectedUID:b.uid,expectedGoogleSubject:subjectB,onUpdate:{ _ in }))
+        try source.beginFlutterReadTrial(expectedUID:a.uid,expectedGoogleSubject:subjectA,onUpdate:{ latest = $0 })
+        try await waitFor("A account + legacy") {
+            latest.owner == a.uid && rows(.accounts).count == 1 && rows(.transactions).count == 1
+        }
+        let keyA = try XCTUnwrap(rows(.accounts).first?.key)
+        XCTAssertEqual(keyA.documentID,"default_cash")
+        XCTAssertEqual((rows(.accounts).first?.fields["balance"] as? NSNumber)?.doubleValue,100.5)
+        XCTAssertNotNil(rows(.accounts).first?.fields["future_field"])
+        XCTAssertTrue(rows(.transactions).first?.issues.contains("missing_datetime") == true)
+        XCTAssertTrue(rows(.transactions).first?.issues.contains("subcent_amount") == true)
+        try await waitFor("categories and asset mode") { rows(.categories).count == 1 && rows(.assetProfiles).count == 1 }
+        let afterInitialReads = try await frozen(a)
+        XCTAssertEqual(seededA,afterInitialReads,"Initial SDK reads must not modify A.")
+        // Simulate one external platform posting using one atomic Firestore
+        // REST commit, authenticated as the synthetic owner.
+        let prefix = "projects/demo-smart-pocket/databases/(default)/documents/users/\(a.uid)"
+        _ = try await request("\(documents):commit",stage:"atomic synthetic posting",method:"POST",token:a.token,body:["writes":[
+            ["update":["name":"\(prefix)/accounts/default_cash","fields":["balance":["doubleValue":95.5]]],
+             "updateMask":["fieldPaths":["balance"]]],
+            ["update":["name":"\(prefix)/transactions/synthetic_tx","fields":[
+                "_id":["stringValue":"synthetic_tx"],"user_id":["stringValue":a.uid],"account_id":["stringValue":"default_cash"],
+                "category_id":["stringValue":"fixture-food"],"type":["stringValue":"expense"],
+                "amount":["doubleValue":5.0],"datetime":["timestampValue":"2026-12-19T09:01:00.123456Z"]]]]
+        ]])
+        let afterExternalPosting = try await frozen(a)
+        try await waitFor("A balance 95.50 and posted transaction") {
+            rows(.transactions).count == 2 && (rows(.accounts).first?.fields["balance"] as? NSNumber)?.doubleValue == 95.5
+        }
+        XCTAssertEqual(rows(.accounts).first?.key,keyA)
+        let receipt = try XCTUnwrap(rows(.transactions).first(where: {$0.key.documentID == "synthetic_tx"}))
+        XCTAssertEqual((receipt.fields["datetime"] as? Timestamp)?.nanoseconds,123456000)
+        XCTAssertEqual((receipt.fields["amount"] as? NSNumber)?.doubleValue,5.0)
+
+        let before = try await frozen(a)
+        XCTAssertEqual(afterExternalPosting,before,"Receiving a live posting must not write anything.")
+        let originalGeneration = latest.generation
+        try source.signOut()
+        XCTAssertNil(latest.owner)
+        XCTAssertTrue(latest.slices.isEmpty)
+        XCTAssertNotEqual(latest.generation,originalGeneration)
+        XCTAssertThrowsError(try source.beginFlutterReadTrial(expectedUID:a.uid,expectedGoogleSubject:subjectA,onUpdate:{ _ in }))
+        let uidB = try await source.signInSeededGoogleFixture(idToken:tokenB,expectedUID:b.uid,expectedGoogleSubject:subjectB)
+        XCTAssertEqual(uidB,b.uid)
+        XCTAssertThrowsError(try source.beginFlutterReadTrial(expectedUID:a.uid,expectedGoogleSubject:subjectA,onUpdate:{ _ in }))
+        try source.beginFlutterReadTrial(expectedUID:b.uid,expectedGoogleSubject:subjectB,onUpdate:{ latest = $0 })
+        try await waitFor("B account and confirmed empty transactions") {
+            latest.owner == b.uid && rows(.accounts).count == 1 &&
+                latest.slices[.transactions]?.availability == .serverObserved
+        }
+        let keyB = try XCTUnwrap(rows(.accounts).first?.key)
+        XCTAssertEqual(keyB.documentID,keyA.documentID)
+        XCTAssertNotEqual(keyB,keyA)
+        XCTAssertTrue(rows(.transactions).isEmpty)
+        XCTAssertEqual((rows(.accounts).first?.fields["balance"] as? NSNumber)?.doubleValue,3.25)
+        let afterSwitchB = try await frozen(b)
+        XCTAssertEqual(seededB,afterSwitchB,"Owner switch must never mutate B.")
+        // Mutation of A while B is observing must never surface as B.
+        _ = try await request(accountA+"?updateMask.fieldPaths=name",stage:"rename A as original owner",method:"PATCH",token:a.token,
+                              body:["fields":["name":["stringValue":"Fixture A renamed"]]])
+        try await Task.sleep(nanoseconds:1_000_000_000)
+        XCTAssertEqual(latest.owner,b.uid)
+        XCTAssertEqual(rows(.accounts).first?.fields["name"] as? String,"Fixture B")
+        try source.signOut()
+        XCTAssertTrue(latest.slices.isEmpty)
+        _ = try await source.signInSeededGoogleFixture(idToken:tokenA,expectedUID:a.uid,expectedGoogleSubject:subjectA)
+        try source.beginFlutterReadTrial(expectedUID:a.uid,expectedGoogleSubject:subjectA,onUpdate:{ latest = $0 })
+        try await waitFor("A reconnected after switch") {
+            rows(.accounts).first?.fields["name"] as? String == "Fixture A renamed" && rows(.transactions).count == 2
+        }
+        XCTAssertEqual(rows(.accounts).first?.key,keyA)
+        let afterRename = try await frozen(a)
+        XCTAssertNotEqual(before,afterRename,"Only expected synthetic external rename should change fixture.")
+        try source.signOut()
+        let final = try await frozen(a)
+        XCTAssertEqual(afterRename,final,"Listener or sign-out must not mutate fixture data/updateTime.")
+        let finalB = try await frozen(b)
+        XCTAssertEqual(seededB,finalB,"B must be untouched throughout.")
+        XCTAssertTrue(latest.slices.isEmpty)
+    }
+}
+#endif
