@@ -136,6 +136,7 @@ private struct PocketIconUpload: View {
     @State private var selection: PhotosPickerItem?
     @State private var error: String?
     @State private var working = false
+    @State private var importingFile = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -143,42 +144,64 @@ private struct PocketIconUpload: View {
                 if let data, let icon = UIImage(data: data) {
                     Image(uiImage: icon).resizable().scaledToFit().frame(width: 36, height: 36)
                 }
-                PhotosPicker(selection: $selection, matching: .images) { Label(title, systemImage: "photo") }
-                if data != nil { Button("Remove", role: .destructive) { selection = nil; data = nil } }
+                Text(title).font(.subheadline.weight(.semibold))
+                Spacer()
+            }
+            PhotosPicker(selection: $selection, matching: .images) { Label("Choose from Photos", systemImage: "photo") }
+                .disabled(working)
+            Button { importingFile = true } label: { Label("Choose PNG or JPG from Files", systemImage: "folder") }
+                .disabled(working)
+            if data != nil {
+                Button("Use default icon", role: .destructive) { selection = nil; data = nil }
+                    .disabled(working)
             }
             if working { ProgressView() }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            Text("PNG thumbnail, up to 256 px and 64 KB.").font(.caption2).foregroundStyle(.secondary)
+            Text("PNG thumbnail, up to 256 px and 64 KiB. Original photos are not stored.").font(.caption2).foregroundStyle(.secondary)
+        }
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.png, .jpeg]) { result in
+            do {
+                let url = try result.get()
+                let active = url.startAccessingSecurityScopedResource()
+                defer { if active { url.stopAccessingSecurityScopedResource() } }
+                let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard info.isRegularFile == true, let size = info.fileSize, size <= 10 * 1024 * 1024 else { throw Stage1Error.corruptData }
+                data = try Self.thumbnail(Data(contentsOf: url))
+                error = nil
+                selection = nil
+            } catch { self.error = "Image could not be prepared. Choose a PNG or JPG under 10 MB." }
         }
         .task(id: selection) {
             guard let selection else { return }
             working = true; error = nil
             defer { working = false }
             do {
-                guard let raw = try await selection.loadTransferable(type: Data.self), raw.count <= 10 * 1024 * 1024,
-                      let source = CGImageSourceCreateWithData(raw as CFData, nil) else {
-                    throw Stage1Error.corruptData
-                }
-                guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                      let width = props[kCGImagePropertyPixelWidth] as? Int,
-                      let height = props[kCGImagePropertyPixelHeight] as? Int,
-                      width > 0, height > 0, width <= 8192, height <= 8192,
-                      Int64(width) * Int64(height) <= 40_000_000 else { throw Stage1Error.corruptData }
-                var result: Data?
-                for dimension in [256, 192, 160, 128, 96, 64] {
-                    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: dimension
-                    ] as CFDictionary) else { continue }
-                    if let bytes = UIImage(cgImage: image).pngData(), Stage1CustomIcon.valid(bytes) { result = bytes; break }
-                }
+                guard let raw = try await selection.loadTransferable(type: Data.self) else { throw Stage1Error.corruptData }
+                let result = try Self.thumbnail(raw)
                 try Task.checkCancellation()
-                guard let result else { throw Stage1Error.corruptData }
                 data = result
             } catch is CancellationError { }
             catch { self.error = "Image could not be prepared. Choose an image under 10 MB." }
         }
+    }
+
+    private static func thumbnail(_ raw: Data) throws -> Data {
+        guard raw.count <= 10 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(raw as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 8192, height <= 8192,
+              Int64(width) * Int64(height) <= 40_000_000 else { throw Stage1Error.corruptData }
+        for dimension in [256, 192, 160, 128, 96, 64] {
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: dimension
+            ] as CFDictionary) else { continue }
+            if let bytes = UIImage(cgImage: image).pngData(), Stage1CustomIcon.valid(bytes) { return bytes }
+        }
+        throw Stage1Error.corruptData
     }
 }
 
@@ -1426,6 +1449,11 @@ struct PocketSettingsScreen: View {
     var onBackupRestore: ((Stage1NativeBackup, Stage1Ledger) -> String?)? = nil
     var personalMode = false
     var onPersonalSignOut: (() -> Void)? = nil
+    var onUploadIcons: (() async -> String)? = nil
+    var onDownloadIcons: (() async -> String)? = nil
+    @State private var iconSyncMessage: String?
+    @State private var iconSyncBusy = false
+    @State private var confirmIconUpload = false
 
     var profileName: String? = nil
     var onProfileSave: ((String) -> String?)? = nil
@@ -1511,12 +1539,45 @@ struct PocketSettingsScreen: View {
                 }
                 if personalMode {
                     section("Backup & Sync") {
-                        Text("Personal ledger stored on this device. Flutter cloud backup is read-only; cloud writes and replacement are not enabled.").font(.caption).foregroundStyle(.secondary)
+                        Text("Personal ledger stored on this device. Flutter cloud backup remains read-only.").font(.caption).foregroundStyle(.secondary)
                         Divider()
                         row("Export JSON Backup", "arrow.down.document", route: .backupExport)
                     }
+                    if let onUploadIcons, let onDownloadIcons {
+                        section("Custom icon sync") {
+                            Text("Only selected custom PNG images are synced, not balances, transactions, names or Flutter backups.").font(.caption).foregroundStyle(.secondary)
+                            Button("Upload custom icons", systemImage: "icloud.and.arrow.up") { confirmIconUpload = true }
+                                .disabled(iconSyncBusy)
+                            Button("Restore missing icons", systemImage: "icloud.and.arrow.down") {
+                                iconSyncBusy = true
+                                Task { @MainActor in
+                                    iconSyncMessage = await onDownloadIcons()
+                                    iconSyncBusy = false
+                                }
+                            }.disabled(iconSyncBusy)
+                            if iconSyncBusy { ProgressView() }
+                            if let iconSyncMessage { Text(iconSyncMessage).font(.caption) }
+                        }
+                        .confirmationDialog("Upload local custom icons?", isPresented: $confirmIconUpload, titleVisibility: .visible) {
+                            Button("Upload icons") {
+                                iconSyncBusy = true
+                                Task { @MainActor in
+                                    iconSyncMessage = await onUploadIcons()
+                                    iconSyncBusy = false
+                                }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("This updates the cloud copy for the icons you currently use. Local default icons are not uploaded or deleted from the cloud.")
+                        }
+                    }
+                    if onUploadIcons == nil || onDownloadIcons == nil {
+                        section("Custom icon sync") {
+                            Text("Cloud icon sync has not been enabled for this signed configuration. Custom images stay on this device.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     section("Account actions") {
-                        Button("Sign out", role: .destructive) { onPersonalSignOut?() }
+                        Button("Sign out", role: .destructive) { onPersonalSignOut?() }.disabled(iconSyncBusy)
                     }
                 } else {
                 section("Backup & Sync") {
@@ -1691,7 +1752,10 @@ private struct SecondaryCategoriesEditor: View {
                             Text("Expense").tag(Stage1Kind.expense)
                             Text("Income").tag(Stage1Kind.income)
                         }
-                        Picker("Icon", selection: $draft.icon) {
+                        Picker("Default Icon", selection: Binding(get: { draft.icon }, set: { chosen in
+                            draft.icon = chosen
+                            draft.customIconPNG = nil
+                        })) {
                             ForEach(Array(Set(icons + PocketCategoryGlyph.brands + [draft.icon])).sorted(), id: \.self) { icon in
                                 HStack { PocketCategoryGlyph(key: icon); Text(icon) }.tag(icon)
                             }

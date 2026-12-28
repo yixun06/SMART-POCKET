@@ -84,6 +84,61 @@ enum Stage1CustomIcon {
     }
 }
 
+struct Stage1IconAsset: Equatable {
+    enum Kind: String { case account, category }
+    let kind: Kind
+    let entityID: UUID
+    let stableKey: String
+    let png: Data?
+}
+
+extension Stage1Ledger {
+    func iconAssets() throws -> [Stage1IconAsset] {
+        try validatePreferences()
+        func stable(_ kind: Stage1IconAsset.Kind, id: UUID) throws -> String {
+            let collection = kind == .account ? "accounts" : "categories"
+            let aliases = (flutterMigrationArchive?.sourceIDs[collection] ?? [:]).filter { $0.value == id }.map(\.key)
+            guard aliases.count <= 1 else { throw Stage1Error.corruptData }
+            // The adapter hashes this opaque key before using it as a document ID.
+            if let rawID = aliases.first { return "v1|" + kind.rawValue + "|flutter|" + rawID }
+            return "v1|" + kind.rawValue + "|native|" + id.uuidString.lowercased()
+        }
+        let accountAssets = try accounts.map { a in
+            Stage1IconAsset(kind: .account, entityID: a.id, stableKey: try stable(.account, id: a.id), png: a.providerLogoPNG)
+        }
+        let categoryAssets = try (categories ?? []).map { c in
+            Stage1IconAsset(kind: .category, entityID: c.id, stableKey: try stable(.category, id: c.id), png: c.customIconPNG)
+        }
+        let all = accountAssets + categoryAssets
+        guard Set(all.map(\.stableKey)).count == all.count else { throw Stage1Error.corruptData }
+        return all
+    }
+
+    /// Apply only image bytes to existing entities without a local custom icon.
+    /// Unknown keys are not allowed, and all changes commit atomically.
+    mutating func restoreMissingIcons(_ downloaded: [String: Data]) throws -> Int {
+        let targets = try iconAssets()
+        guard downloaded.keys.allSatisfy({ key in targets.contains(where: { $0.stableKey == key }) }) else { throw Stage1Error.corruptData }
+        var next = self
+        var count = 0
+        for item in targets where item.png == nil {
+            guard let data = downloaded[item.stableKey] else { continue }
+            guard Stage1CustomIcon.valid(data) else { throw Stage1Error.corruptData }
+            if item.kind == .account, let i = next.accounts.firstIndex(where: { $0.id == item.entityID }) {
+                next.accounts[i].providerLogoPNG = data
+                count += 1
+            } else if item.kind == .category, let i = next.categories?.firstIndex(where: { $0.id == item.entityID }) {
+                next.categories?[i].customIconPNG = data
+                count += 1
+            } else { throw Stage1Error.corruptData }
+        }
+        try next.validatePreferences()
+        guard try next.balances() == balances(), next.entries == entries else { throw Stage1Error.corruptData }
+        self = next
+        return count
+    }
+}
+
 struct Stage1Shortcut: Codable, Equatable, Identifiable {
     var id: UUID
     var label: String

@@ -1,6 +1,31 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testIconSyncKeysStableAcrossIndependentFlutterImportsAndRestoreOnlyMissing() throws {
+        let source = try JSONSerialization.data(withJSONObject: flutterSchema2BackupFixture(uid: "icon-sync-fixture"))
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var first = try Stage1FlutterMigration.prepare(source, sourceTimeZone: zone).ledger
+        let second = try Stage1FlutterMigration.prepare(source, sourceTimeZone: zone).ledger
+        let assets = try first.iconAssets()
+        XCTAssertEqual(Set(assets.map(\.stableKey)), Set(try second.iconAssets().map(\.stableKey)))
+        XCTAssertEqual(assets.count, 4)
+        let account = try XCTUnwrap(assets.first(where: { $0.kind == .account }))
+        let category = try XCTUnwrap(assets.first(where: { $0.kind == .category }))
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD2sAAAAASUVORK5CYII="))
+        let before = try first.balances()
+        let entries = first.entries
+        XCTAssertEqual(try first.restoreMissingIcons([account.stableKey: png, category.stableKey: png]), 2)
+        XCTAssertEqual(try first.balances(), before)
+        XCTAssertEqual(first.entries, entries)
+        XCTAssertEqual(try first.restoreMissingIcons([account.stableKey: png]), 0)
+        let unchanged = first
+        XCTAssertThrowsError(try first.restoreMissingIcons(["wrong-key": png]))
+        XCTAssertEqual(first, unchanged)
+        let missing = try XCTUnwrap(first.iconAssets().first(where: { $0.png == nil }))
+        XCTAssertThrowsError(try first.restoreMissingIcons([missing.stableKey: Data("invalid".utf8)]))
+        XCTAssertEqual(first, unchanged)
+    }
+
     func testCustomIconBoundsRoundTripAndLedgerInvariant() throws {
         let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD2sAAAAASUVORK5CYII="))
         XCTAssertTrue(Stage1CustomIcon.valid(png))

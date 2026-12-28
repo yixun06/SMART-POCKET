@@ -539,6 +539,58 @@ struct PocketTabs: View {
         return storageError
     }
 
+    private var iconUploadAction: (() async -> String)? {
+        #if SMART_POCKET_PERSONAL_IOS
+        return personalStore != nil && GoogleDeviceAcceptanceConfiguration.load()?.nativeIconSyncEnabled == true ? { await uploadPersonalIcons() } : nil
+        #else
+        return nil
+        #endif
+    }
+
+    private var iconDownloadAction: (() async -> String)? {
+        #if SMART_POCKET_PERSONAL_IOS
+        return personalStore != nil && GoogleDeviceAcceptanceConfiguration.load()?.nativeIconSyncEnabled == true ? { await restorePersonalIcons() } : nil
+        #else
+        return nil
+        #endif
+    }
+
+    #if SMART_POCKET_PERSONAL_IOS
+    @MainActor
+    private func uploadPersonalIcons() async -> String {
+        guard storageError == nil, let personalStore, let snapshot = personalSnapshot,
+              let verified = verifiedPersonalUID?(), verified == snapshot.ownerUID else {
+            return "Verify your Google account before syncing."
+        }
+        do {
+            guard try personalStore.load(verifiedUID: verified) == snapshot else { throw Stage1PersonalStoreError.staleRevision }
+            let source = try FirebaseFlutterBackupSource.open()
+            let count = try await source.uploadCustomIcons(snapshot.ledger.iconAssets(), ownerUID: verified)
+            return "Uploaded \(count) custom icons. Financial data was not uploaded."
+        } catch { return "Icon upload was not confirmed. Your local ledger is unchanged; retry with internet access." }
+    }
+
+    @MainActor
+    private func restorePersonalIcons() async -> String {
+        guard storageError == nil, let personalStore, let snapshot = personalSnapshot,
+              let verified = verifiedPersonalUID?(), verified == snapshot.ownerUID else {
+            return "Verify your Google account before restoring icons."
+        }
+        do {
+            guard try personalStore.load(verifiedUID: verified) == snapshot else { throw Stage1PersonalStoreError.staleRevision }
+            let source = try FirebaseFlutterBackupSource.open()
+            let images = try await source.downloadMissingIcons(snapshot.ledger.iconAssets(), ownerUID: verified)
+            guard verifiedPersonalUID?() == verified, personalSnapshot == snapshot, ledger == snapshot.ledger else {
+                throw Stage1PersonalStoreError.staleRevision
+            }
+            var candidate = snapshot.ledger
+            let count = try candidate.restoreMissingIcons(images)
+            if count > 0 { try saveLedger(candidate) }
+            return "Restored \(count) missing icons. Existing icons and financial data were preserved."
+        } catch { return "Icon restore was blocked. Your existing ledger is unchanged." }
+    }
+    #endif
+
     private var settingsScreen: some View {
         PocketSettingsScreen(
             onDarkMode: { isDark = $0 },
@@ -562,6 +614,8 @@ struct PocketTabs: View {
             onBackupRestore: restoreNativeBackup,
             personalMode: personalStore != nil,
             onPersonalSignOut: onPersonalSignOut,
+            onUploadIcons: iconUploadAction,
+            onDownloadIcons: iconDownloadAction,
             profileName: ledger?.profileName ?? "Smart Pocket",
             onProfileSave: saveProfileName
         )

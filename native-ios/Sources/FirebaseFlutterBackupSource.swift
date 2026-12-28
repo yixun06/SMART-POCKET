@@ -3,6 +3,10 @@ import Foundation
 import FirebaseCore
 import FirebaseAuth
 import FirebaseFirestore
+#if SMART_POCKET_PERSONAL_IOS
+import CryptoKit
+import ImageIO
+#endif
 #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
 import GoogleSignIn
 #endif
@@ -190,6 +194,90 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
         #endif
         try auth.signOut()
     }
+
+    #if SMART_POCKET_PERSONAL_IOS
+    private static func iconDigest(_ bytes: Data) -> String {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func iconReference(uid: String, asset: Stage1IconAsset) throws -> DocumentReference {
+        guard !isolatedEmulator, GoogleDeviceAcceptanceConfiguration.load()?.nativeIconSyncEnabled == true,
+              currentUID == uid, !uid.isEmpty, !uid.contains("/") else {
+            throw FlutterCloudBackupError.sessionChanged
+        }
+        let id = Self.iconDigest(Data(asset.stableKey.utf8))
+        return firestore.collection("users").document(uid).collection("native_icon_assets").document(id)
+    }
+
+    /// Only explicit icon uploads call this method. No account/transaction
+    /// fields, Flutter payload, or display names are sent.
+    func uploadCustomIcons(_ assets: [Stage1IconAsset], ownerUID: String) async throws -> Int {
+        guard currentUID == ownerUID else { throw FlutterCloudBackupError.sessionChanged }
+        let selected = assets.filter { $0.png != nil }
+        guard selected.count <= 256, Set(selected.map(\.stableKey)).count == selected.count,
+              selected.compactMap(\.png).reduce(0, { $0 + $1.count }) <= Stage1CustomIcon.maximumTotalBytes else {
+            throw FlutterCloudBackupError.invalidBackup
+        }
+        if selected.isEmpty { return 0 }
+        let batch = firestore.batch()
+        for asset in selected {
+            guard let png = asset.png, Stage1CustomIcon.valid(png),
+                  let image = CGImageSourceCreateWithData(png as CFData, nil),
+                  CGImageSourceCreateImageAtIndex(image, 0, nil) != nil else { throw FlutterCloudBackupError.invalidBackup }
+            let ref = try iconReference(uid: ownerUID, asset: asset)
+            batch.setData([
+                "version": 1,
+                "kind": asset.kind.rawValue,
+                "format": "png",
+                "digest": Self.iconDigest(png),
+                "png": png,
+                "updated_at": FieldValue.serverTimestamp()
+            ], forDocument: ref)
+        }
+        try Task.checkCancellation()
+        guard currentUID == ownerUID else { throw FlutterCloudBackupError.sessionChanged }
+        try await batch.commit()
+        guard currentUID == ownerUID else { throw FlutterCloudBackupError.sessionChanged }
+        return selected.count
+    }
+
+    /// Targeted server-only reads for already existing local account/category
+    /// identities; no cloud scan, unknown entities, or overwrite of local icons.
+    func downloadMissingIcons(_ assets: [Stage1IconAsset], ownerUID: String) async throws -> [String: Data] {
+        guard currentUID == ownerUID else { throw FlutterCloudBackupError.sessionChanged }
+        let targets = assets.filter { $0.png == nil }
+        guard targets.count <= 256, Set(targets.map(\.stableKey)).count == targets.count else {
+            throw FlutterCloudBackupError.invalidBackup
+        }
+        var result: [String: Data] = [:]
+        var size = 0
+        for asset in targets {
+            try Task.checkCancellation()
+            let ref = try iconReference(uid: ownerUID, asset: asset)
+            let document = try await ref.getDocument(source: .server)
+            guard currentUID == ownerUID, !document.metadata.isFromCache, !document.metadata.hasPendingWrites else {
+                throw FlutterCloudBackupError.sessionChanged
+            }
+            if !document.exists { continue }
+            guard let fields = document.data(),
+                  Set(fields.keys) == Set(["version", "kind", "format", "digest", "png", "updated_at"]),
+                  fields["version"] as? Int == 1,
+                  fields["kind"] as? String == asset.kind.rawValue,
+                  fields["format"] as? String == "png",
+                  fields["updated_at"] is Timestamp,
+                  let png = fields["png"] as? Data, Stage1CustomIcon.valid(png),
+                  fields["digest"] as? String == Self.iconDigest(png),
+                  let image = CGImageSourceCreateWithData(png as CFData, nil),
+                  CGImageSourceCreateImageAtIndex(image, 0, nil) != nil else {
+                throw FlutterCloudBackupError.invalidBackup
+            }
+            size += png.count
+            guard size <= Stage1CustomIcon.maximumTotalBytes else { throw FlutterCloudBackupError.invalidBackup }
+            result[asset.stableKey] = png
+        }
+        return result
+    }
+    #endif
 
     func latestBackup() async throws -> FlutterCloudBackupDocument? {
         guard let uid = currentUID, !uid.isEmpty, !uid.contains("/") else {

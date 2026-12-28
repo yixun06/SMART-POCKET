@@ -9,6 +9,9 @@ struct GoogleDeviceAcceptanceConfiguration {
     let googleAppID: String
     let bundleID: String
     let policy: GoogleDeviceAcceptancePolicy
+    // False for existing Preview configs. Enable only after the matching
+    // Firestore rules have been reviewed and deployed to the intended project.
+    let nativeIconSyncEnabled: Bool
 
     static func load() -> Self? {
         func plist(_ name: String) -> [String: Any]? {
@@ -35,7 +38,8 @@ struct GoogleDeviceAcceptanceConfiguration {
               let subject = acceptance["ExpectedGoogleProviderUID"] as? String,
               let policy = try? GoogleDeviceAcceptancePolicy(expectedFirebaseUID: uid, expectedGoogleProviderUID: subject)
         else { return nil }
-        return Self(clientID: clientID, callbackScheme: scheme, googleAppID: appID, bundleID: bundleID, policy: policy)
+        return Self(clientID: clientID, callbackScheme: scheme, googleAppID: appID, bundleID: bundleID, policy: policy,
+                    nativeIconSyncEnabled: acceptance["EnableNativeIconSync"] as? Bool == true)
     }
 
     @MainActor static func presentingController() -> UIViewController? {
