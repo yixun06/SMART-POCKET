@@ -150,6 +150,12 @@ jobs:
           test ! -f "$app/embedded.mobileprovision"
           test ! -f "$app/GoogleService-Info.plist"
           test ! -f "$app/GoogleDeviceAcceptance.plist"
+          # Original Flutter provider and brand icons must be present in the actual IPA.
+          test "$(find "$app/provider_logo" -maxdepth 1 -type f | wc -l | tr -d ' ')" = 36
+          test "$(find "$app/category_icons" -maxdepth 1 -name '*.png' | wc -l | tr -d ' ')" = 6
+          test -f "$app/provider_logo/ryt.webp"
+          test -f "$app/provider_logo/tng.png"
+          test -f "$app/category_icons/shopee.png"
           mkdir -p "$RUNNER_TEMP/device-package/Payload"
           ditto "$app" "$RUNNER_TEMP/device-package/Payload/SmartPocketNative.app"
           (cd "$RUNNER_TEMP/device-package"; ditto -c -k --keepParent Payload SmartPocket-unsigned-device.ipa; shasum -a 256 SmartPocket-unsigned-device.ipa > SHA256SUMS)

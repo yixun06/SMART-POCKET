@@ -13,12 +13,13 @@ struct Stage1Account: Codable, Equatable, Identifiable {
     var bucket: String = "Daily Use"
     var isPrimary: Bool? = nil
     var createdAt: Date? = nil
+    var providerLogoPNG: Data? = nil
 
     init(id: UUID, name: String, liquid: Bool, openingMinor: Int64, provider: String = "", type: String = "Bank", bucket: String = "Daily Use") {
         self.id = id; self.name = name; self.liquid = liquid; self.openingMinor = openingMinor
         self.provider = provider; self.type = type; self.bucket = bucket
     }
-    enum CodingKeys: String, CodingKey { case id, name, liquid, openingMinor, provider, type, bucket, isPrimary, createdAt }
+    enum CodingKeys: String, CodingKey { case id, name, liquid, openingMinor, provider, type, bucket, isPrimary, createdAt, providerLogoPNG }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -30,6 +31,7 @@ struct Stage1Account: Codable, Equatable, Identifiable {
         bucket = try c.decodeIfPresent(String.self, forKey: .bucket) ?? "Daily Use"
         isPrimary = try c.decodeIfPresent(Bool.self, forKey: .isPrimary)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
+        providerLogoPNG = try c.decodeIfPresent(Data.self, forKey: .providerLogoPNG)
     }
 }
 
@@ -59,6 +61,27 @@ struct Stage1Category: Codable, Equatable, Identifiable {
     var name: String
     var kind: Stage1Kind
     var icon: String
+    var customIconPNG: Data? = nil
+}
+
+// Small metadata-only thumbnails. The image parser strips metadata on
+// import; the persistent ledger additionally checks PNG bounds and payload size.
+enum Stage1CustomIcon {
+    static let maximumBytes = 64 * 1024
+    static let maximumDimension = 256
+    static let maximumTotalBytes = 1024 * 1024
+    static func valid(_ data: Data?) -> Bool {
+        guard let data else { return true }
+        guard data.count >= 45, data.count <= maximumBytes else { return false }
+        let bytes = Array(data)
+        guard Array(bytes.prefix(8)) == [137,80,78,71,13,10,26,10],
+              Array(bytes[8..<16]) == [0,0,0,13,73,72,68,82],
+              Array(bytes.suffix(12)) == [0,0,0,0,73,69,78,68,174,66,96,130] else { return false }
+        func number(_ offset: Int) -> Int {
+            bytes[offset..<offset+4].reduce(0) { ($0 << 8) | Int($1) }
+        }
+        return (1...maximumDimension).contains(number(16)) && (1...maximumDimension).contains(number(20))
+    }
 }
 
 struct Stage1Shortcut: Codable, Equatable, Identifiable {
@@ -173,6 +196,11 @@ struct Stage1Ledger: Codable, Equatable {
                   name.count <= 100 else { throw Stage1Error.corruptData }
         }
         try allocationGoal?.validate()
+        let customImages = accounts.compactMap(\.providerLogoPNG) + (categories ?? []).compactMap(\.customIconPNG)
+        guard customImages.allSatisfy({ Stage1CustomIcon.valid($0) }),
+              customImages.reduce(0, { $0 + $1.count }) <= Stage1CustomIcon.maximumTotalBytes else {
+            throw Stage1Error.corruptData
+        }
     }
 
 
@@ -437,7 +465,7 @@ struct Stage1Ledger: Codable, Equatable {
         var names = Set<String>()
         for category in categories {
             let name = Self.normalizedCategoryName(category.name)
-            guard Self.isOrdinary(category.kind), !name.isEmpty, !category.icon.isEmpty,
+            guard Self.isOrdinary(category.kind), !name.isEmpty, !category.icon.isEmpty, Stage1CustomIcon.valid(category.customIconPNG),
                   ids.insert(category.id).inserted, names.insert(category.kind.rawValue + ":" + name).inserted else {
                 throw Stage1Error.corruptData
             }
@@ -736,7 +764,7 @@ struct Stage1Ledger: Codable, Equatable {
     func balances() throws -> [UUID: Int64] {
         var result: [UUID: Int64] = [:]
         for account in accounts {
-            guard result[account.id] == nil, account.openingMinor >= 0 else { throw Stage1Error.corruptData }
+            guard result[account.id] == nil, account.openingMinor >= 0, Stage1CustomIcon.valid(account.providerLogoPNG) else { throw Stage1Error.corruptData }
             result[account.id] = account.openingMinor
         }
         for entry in entries {
@@ -1367,7 +1395,7 @@ struct Stage1FlutterMigration {
             let d = row.data
             let k = try kind(string(d, "type"))
             guard k == .expense || k == .income else { throw Stage1FlutterMigrationError.invalid("category type") }
-            categories.append(.init(id: try mapped("categories", row.id), name: try string(d, "name"), kind: k, icon: "tag"))
+            categories.append(.init(id: try mapped("categories", row.id), name: try string(d, "name"), kind: k, icon: (d["icon"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "tag"))
         }
         ledger.categories = categories
 

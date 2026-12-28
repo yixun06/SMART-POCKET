@@ -2,6 +2,185 @@ import SwiftUI
 import Charts
 import UIKit
 import UniformTypeIdentifiers
+import ImageIO
+import PhotosUI
+
+// Reuse the original Flutter assets from the bundled resource directories.
+enum PocketProviderCatalog {
+    static let entries: [(name: String, file: String, type: String)] = [
+        ("Maybank", "maybank.png", "bank"),
+        ("CIMB Bank", "cimb.png", "bank"),
+        ("Public Bank", "public_bank.webp", "bank"),
+        ("RHB Bank", "rhb.jpg", "bank"),
+        ("Hong Leong Bank", "hongleong.png", "bank"),
+        ("AmBank", "ambank.webp", "bank"),
+        ("Bank Islam", "bank_islam.png", "bank"),
+        ("Bank Muamalat", "bank_muamalat.webp", "bank"),
+        ("Bank Rakyat", "bank_rakyat.jpg", "bank"),
+        ("Affin Bank", "affin_bank.webp", "bank"),
+        ("Alliance Bank", "alliance_bank.jpg", "bank"),
+        ("OCBC Bank", "ocbc.jpg", "bank"),
+        ("UOB Bank", "uob.png", "bank"),
+        ("HSBC Malaysia", "hsbc.png", "bank"),
+        ("Standard Chartered Malaysia", "standard_charted.jpg", "bank"),
+        ("BSN (Bank Simpanan Nasional)", "bsn.webp", "bank"),
+        ("GXBank", "gxbank.webp", "bank"),
+        ("RYT Bank", "ryt.webp", "bank"),
+        ("Touch 'n Go eWallet", "tng.png", "ewallet"),
+        ("Boost", "boost.webp", "ewallet"),
+        ("GrabPay", "grabpay.webp", "ewallet"),
+        ("ShopeePay", "shopee_pay.webp", "ewallet"),
+        ("MAE Wallet", "mae.webp", "ewallet"),
+        ("BigPay", "bigpay.webp", "ewallet"),
+        ("Setel", "setel.png", "ewallet"),
+        ("Wise", "wise.jpg", "ewallet"),
+        ("PayPal", "paypal.png", "ewallet"),
+        ("ASNB", "asnb.jpg", "investment"),
+        ("Versa", "versa.png", "investment"),
+        ("Moomoo Malaysia", "moomoo.png", "investment"),
+        ("FSMOne", "fsmone.jpg", "investment"),
+        ("Tabung Haji", "tabung_haji.jpg", "investment"),
+        ("SSPN", "sspn.webp", "investment"),
+        ("KWSP / EPF", "kwsp.png", "investment"),
+        ("Hotlink", "hotlink.png", "ewallet"),
+        ("XOX", "xox.png", "ewallet"),
+    ]
+    static func key(_ name: String) -> String {
+        name.lowercased().replacingOccurrences(of: "’", with: "'").filter { $0.isLetter || $0.isNumber }
+    }
+    static func file(_ provider: String) -> String? {
+        entries.first { key($0.name) == key(provider) }?.file
+    }
+    static func names(for type: String) -> [String] {
+        entries.filter { $0.type == type.lowercased() }.map { $0.name }
+    }
+}
+
+private func pocketBundledImage(_ file: String, directory: String) -> UIImage? {
+    let name = (file as NSString).deletingPathExtension
+    let ext = (file as NSString).pathExtension
+    guard let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: directory),
+          let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let image = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 192
+          ] as CFDictionary) else { return nil }
+    return UIImage(cgImage: image)
+}
+
+struct PocketProviderAvatar: View {
+    let provider: String
+    let type: String
+    var custom: Data? = nil
+    var size: CGFloat = 36
+    private var icon: String {
+        switch type.lowercased() {
+        case "cash": return "banknote.fill"
+        case "ewallet": return "wallet.bifold.fill"
+        case "investment": return "chart.line.uptrend.xyaxis"
+        default: return "building.columns.fill"
+        }
+    }
+    var body: some View {
+        Group {
+            if let custom, let image = UIImage(data: custom) {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else if let file = PocketProviderCatalog.file(provider),
+                      let image = pocketBundledImage(file, directory: "provider_logo") {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                Image(systemName: icon).font(.system(size: size * 0.52, weight: .semibold))
+                    .foregroundStyle(type.lowercased() == "cash" ? Color.orange : PocketPalette.blue)
+            }
+        }.frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: 7))
+            .accessibilityHidden(true)
+    }
+}
+
+struct PocketCategoryGlyph: View {
+    let key: String
+    var custom: Data? = nil
+    var tint: Color = PocketPalette.blue
+    var size: CGFloat = 22
+    static let brands = ["shopee", "lazada", "pinduoduo", "temu", "taobao", "aliexpress"]
+    static func symbol(_ key: String) -> String {
+        let aliases = ["food":"fork.knife", "education":"graduationcap.fill", "health":"cross.case.fill",
+                       "bill":"doc.text.fill", "receipt_long":"receipt", "transport":"car.fill",
+                       "shopping":"bag.fill", "shopping_bag":"bag.fill", "cart":"cart.fill",
+                       "salary":"banknote.fill", "business":"briefcase.fill", "game":"gamecontroller.fill",
+                       "phone":"iphone", "home":"house.fill", "coffee":"cup.and.saucer.fill",
+                       "water":"drop.fill", "electric":"bolt.fill", "wifi":"wifi",
+                       "investment":"chart.line.uptrend.xyaxis", "work":"briefcase.fill",
+                       "tag":"tag.fill", "category":"square.grid.2x2.fill"]
+        let resolved = aliases[key.lowercased()] ?? key
+        return UIImage(systemName: resolved) != nil ? resolved : "tag.fill"
+    }
+    var body: some View {
+        Group {
+            if let custom, let image = UIImage(data: custom) {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else if Self.brands.contains(key.lowercased()),
+                      let image = pocketBundledImage(key.lowercased() + ".png", directory: "category_icons") {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                Image(systemName: Self.symbol(key)).font(.system(size: size * 0.8, weight: .semibold)).foregroundStyle(tint)
+            }
+        }.frame(width: size, height: size).accessibilityHidden(true)
+    }
+}
+
+private struct PocketIconUpload: View {
+    let title: String
+    @Binding var data: Data?
+    @State private var selection: PhotosPickerItem?
+    @State private var error: String?
+    @State private var working = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                if let data, let icon = UIImage(data: data) {
+                    Image(uiImage: icon).resizable().scaledToFit().frame(width: 36, height: 36)
+                }
+                PhotosPicker(selection: $selection, matching: .images) { Label(title, systemImage: "photo") }
+                if data != nil { Button("Remove", role: .destructive) { selection = nil; data = nil } }
+            }
+            if working { ProgressView() }
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            Text("PNG thumbnail, up to 256 px and 64 KB.").font(.caption2).foregroundStyle(.secondary)
+        }
+        .task(id: selection) {
+            guard let selection else { return }
+            working = true; error = nil
+            defer { working = false }
+            do {
+                guard let raw = try await selection.loadTransferable(type: Data.self), raw.count <= 10 * 1024 * 1024,
+                      let source = CGImageSourceCreateWithData(raw as CFData, nil) else {
+                    throw Stage1Error.corruptData
+                }
+                guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                      let width = props[kCGImagePropertyPixelWidth] as? Int,
+                      let height = props[kCGImagePropertyPixelHeight] as? Int,
+                      width > 0, height > 0, width <= 8192, height <= 8192,
+                      Int64(width) * Int64(height) <= 40_000_000 else { throw Stage1Error.corruptData }
+                var result: Data?
+                for dimension in [256, 192, 160, 128, 96, 64] {
+                    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: dimension
+                    ] as CFDictionary) else { continue }
+                    if let bytes = UIImage(cgImage: image).pngData(), Stage1CustomIcon.valid(bytes) { result = bytes; break }
+                }
+                try Task.checkCancellation()
+                guard let result else { throw Stage1Error.corruptData }
+                data = result
+            } catch is CancellationError { }
+            catch { self.error = "Image could not be prepared. Choose an image under 10 MB." }
+        }
+    }
+}
 
 struct PocketSecondaryAccount: Identifiable {
     var id = UUID()
@@ -14,6 +193,7 @@ struct PocketSecondaryAccount: Identifiable {
     var currentMinor: Int64? = nil
     var enteredMinor: Int64? = nil
     var isPrimary = false
+    var providerLogoPNG: Data? = nil
 
     static let sample: [Self] = [
         .init(name: "Cash", provider: "Cash", type: "Cash", bucket: "Daily Use", balance: 0),
@@ -136,6 +316,7 @@ struct PocketAccountsScreen: View {
     var allocationGoal: Stage1AllocationGoal?
     var onGoalSave: ((Stage1AllocationGoal) -> String?)?
     @State private var localGoal = Stage1AllocationGoal.standard
+    @State private var showAllocationDetails = false
     private var goal: Stage1AllocationGoal { allocationGoal ?? localGoal }
     private var goals: [Double] { goal.percentages }
     private var goalEnabled: Bool { goal.enabled }
@@ -180,7 +361,10 @@ struct PocketAccountsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 13) {
-                SecondaryHeading(title: lazyMode ? "Assets" : "Accounts")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(lazyMode ? "Assets" : "My Accounts").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text("Manage your money").font(.subheadline).foregroundStyle(.secondary)
+                }
                 summary
                 allocation
                 if lazyMode {
@@ -233,7 +417,7 @@ struct PocketAccountsScreen: View {
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                 }
             }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
-        }
+        }.background(PocketPalette.canvas)
         .sheet(item: $sheet) { route in
             switch route {
             case .edit(let account):
@@ -266,77 +450,76 @@ struct PocketAccountsScreen: View {
     }
 
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Total Assets").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                SecondaryIcon(name: "wallet.bifold.fill", tint: .blue)
-            }
-            Text(secondaryMoney(total, currency)).font(.system(.title, design: .default, weight: .bold)).monospacedDigit()
-            Text("Across all linked accounts").font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                summaryCell("Liquid", secondaryMoney(liquid, currency))
-                summaryCell("Accounts", "\(rows.count) Account(s)")
-            }
-        }
-        .padding(15)
-        .background(.blue.opacity(0.065), in: RoundedRectangle(cornerRadius: 18))
-    }
-
-    private func summaryCell(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.caption.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(9)
-            .background(Color(uiColor: .systemBackground).opacity(0.72), in: RoundedRectangle(cornerRadius: 10))
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Total assets").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            Text(secondaryMoney(total, currency)).font(.system(.largeTitle, weight: .bold)).monospacedDigit()
+                .minimumScaleFactor(0.65).lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 18) {
+                    Text("Liquid assets " + secondaryMoney(liquid, currency))
+                    Text("\(rows.count) accounts")
+                }
+                VStack(alignment: .leading) {
+                    Text("Liquid assets " + secondaryMoney(liquid, currency))
+                    Text("\(rows.count) accounts")
+                }
+            }.font(.subheadline).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 16)
     }
 
     private var allocation: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let allocationBuckets = ["Savings", "Investment", "Daily Use"]
+        let colors: [Color] = [Color(red: 0.72, green: 0.77, blue: 0.95), Color(red: 0.49, green: 0.59, blue: 0.85), Color(red: 0.86, green: 0.71, blue: 0.55)]
+        let positiveTotal = allocationBuckets.reduce(0.0) { $0 + max(0, balance($1)) }
+        return VStack(alignment: .leading, spacing: 15) {
             HStack {
-                SecondaryIcon(name: "chart.pie")
-                Text("Asset Allocation").font(.subheadline.weight(.bold))
+                Text("Allocation").font(.headline)
                 Spacer()
-                Button("Set Goals") { sheet = .goals }.font(.caption).buttonStyle(.glass)
+                Button("Edit goals") { sheet = .goals }.font(.subheadline).foregroundStyle(.white)
+                    .accessibilityIdentifier("Set Goals")
             }
-            HStack {
-                Text("CATEGORY")
-                Spacer()
-                Text(goalEnabled ? "ACTUAL / TARGET" : "ACTUAL")
-            }.font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(Array(SecondaryPalette.buckets.enumerated()), id: \.offset) { item in
-                let actual = share(item.element)
-                let target = goals[item.offset] / 100
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(item.element).bold()
-                        Spacer()
-                        Text(goalEnabled ? actual.formatted(.percent.precision(.fractionLength(0))) + " / " + target.formatted(.percent.precision(.fractionLength(0))) :
-                                actual.formatted(.percent.precision(.fractionLength(0))))
-                    }.font(.caption).monospacedDigit()
-                    ProgressView(value: min(1, max(0, actual))).tint(SecondaryPalette.chart[item.offset])
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    ForEach(Array(allocationBuckets.enumerated()), id: \.offset) { idx, item in
+                        colors[idx].frame(width: (positiveTotal > 0 ? max(0, balance(item)) / positiveTotal : 0) * geo.size.width)
+                    }
+                }.clipShape(RoundedRectangle(cornerRadius: 4))
+            }.frame(height: 12).background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    ForEach(Array(allocationBuckets.enumerated()), id: \.offset) { idx, item in
+                        Label(item + " " + share(item).formatted(.percent.precision(.fractionLength(0))), systemImage: "circle.fill")
+                            .font(.caption.weight(.semibold)).foregroundStyle(colors[idx])
+                    }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(allocationBuckets.enumerated()), id: \.offset) { idx, item in
+                        Label(item + " " + share(item).formatted(.percent.precision(.fractionLength(0))), systemImage: "circle.fill")
+                            .font(.caption.weight(.semibold)).foregroundStyle(colors[idx])
+                    }
                 }
             }
-            if goalEnabled && total > 0 {
-                let differences = Array(SecondaryPalette.buckets.enumerated()).filter { abs(share($0.element) * 100 - goals[$0.offset]) > goal.tolerance }
-                if !differences.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Allocation deviation").font(.caption.bold())
-                        ForEach(differences, id: \.offset) { item in
-                            let delta = share(item.element) * 100 - goals[item.offset]
-                            let percentage = String(format: "%.1f", abs(delta))
-                            let direction = delta >= 0 ? "above" : "below"
-                            let deviation = "\(item.element): \(percentage)% \(direction) target"
-                            Text(deviation)
-                                .font(.caption2)
+            if goalEnabled {
+                DisclosureGroup("Allocation goals", isExpanded: $showAllocationDetails) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(SecondaryPalette.buckets.enumerated()), id: \.offset) { idx, name in
+                            let actual = share(name) * 100
+                            let delta = actual - goals[idx]
+                            HStack {
+                                Text(name)
+                                Spacer()
+                                Text(String(format: "%.0f%% / %.0f%%", actual, goals[idx]))
+                            }.font(.caption)
+                            if abs(delta) > goal.tolerance {
+                                Text(String(format: "%.1f%% %@", abs(delta), delta > 0 ? "above target" : "below target"))
+                                    .font(.caption2).foregroundStyle(.white.opacity(0.8))
+                            }
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 4)
-                }
+                    }.padding(.vertical, 5)
+                }.font(.caption).tint(.white)
             }
-        }.padding(16)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }.foregroundStyle(.white).padding(19)
+            .background(Color(red: 0.10, green: 0.16, blue: 0.30), in: RoundedRectangle(cornerRadius: 21))
     }
 
     private func balance(_ bucket: String) -> Double { rows.filter { $0.bucket == bucket }.reduce(0) { $0 + $1.balance } }
@@ -344,10 +527,10 @@ struct PocketAccountsScreen: View {
 
     private func accountRow(_ account: PocketSecondaryAccount, actionable: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 11) {
-            SecondaryIcon(name: account.icon, tint: account.hue)
+            PocketProviderAvatar(provider: account.provider, type: account.type, custom: account.providerLogoPNG, size: 40)
             VStack(alignment: .leading, spacing: 4) {
                 Text(account.name).font(.subheadline.bold())
-                Text(account.provider).font(.caption).foregroundStyle(.secondary)
+                if account.provider != account.name { Text(account.provider).font(.caption).foregroundStyle(.secondary) }
                 HStack(spacing: 5) {
                     Text(account.type).foregroundStyle(SecondaryPalette.indigo)
                     if account.liquid { Text("Liquid").foregroundStyle(SecondaryPalette.green) }
@@ -405,15 +588,15 @@ private struct SecondaryAccountEditor: View {
     @State private var showingAdjustment = false
     @State private var showingInvestment = false
     @State private var amount = ""
+    @State private var customProvider = ""
     private enum Field: Hashable { case name, balance }
     @FocusState private var focusedField: Field?
-    private let providers = ["Maybank", "CIMB Bank", "Public Bank", "RHB Bank", "Hong Leong Bank", "AmBank", "Bank Islam", "OCBC Bank"]
     private var candidates: [String] {
         switch account.type {
         case "Cash": ["Cash"]
-        case "Ewallet": ["Touch 'n Go eWallet", "Boost", "GrabPay", "ShopeePay", "Other"]
-        case "Investment": ["Investment", "StashAway", "ASNB", "Other"]
-        default: providers + ["Other"]
+        case "Ewallet": PocketProviderCatalog.names(for: "ewallet") + ["Other"]
+        case "Investment": PocketProviderCatalog.names(for: "investment") + ["Other"]
+        default: PocketProviderCatalog.names(for: "bank") + ["Other"]
         }
     }
     var body: some View {
@@ -423,6 +606,8 @@ private struct SecondaryAccountEditor: View {
                     ForEach(SecondaryPalette.types, id: \.self) { Text($0) }
                 }.pickerStyle(.segmented).onChange(of: account.type) {
                     account.provider = candidates.first ?? ""
+                    account.providerLogoPNG = nil
+                    customProvider = ""
                     account.liquid = account.type != "Investment"
                 }
                 Section("Account Details") {
@@ -445,10 +630,12 @@ private struct SecondaryAccountEditor: View {
                 Section(account.type == "Bank" ? "Malaysia Provider" : "Provider") {
                     ForEach(candidates, id: \.self) { provider in
                         Button {
+                            if account.provider != provider { account.providerLogoPNG = nil }
                             account.provider = provider
+                            customProvider = ""
                         } label: {
                             HStack(spacing: 10) {
-                                SecondaryIcon(name: account.icon, tint: provider == account.provider ? SecondaryPalette.indigo : .secondary)
+                                PocketProviderAvatar(provider: provider, type: account.type)
                                 Text(provider).foregroundStyle(.primary)
                                 Spacer()
                                 Image(systemName: account.provider == provider ? "checkmark.circle.fill" : "circle")
@@ -456,8 +643,16 @@ private struct SecondaryAccountEditor: View {
                             }
                         }.buttonStyle(.plain)
                     }
+                    if account.provider == "Other" || !candidates.contains(account.provider) {
+                        TextField("Custom Provider Name", text: $customProvider)
+                            .textInputAutocapitalization(.words)
+                    }
+                    PocketIconUpload(title: "Custom provider logo", data: $account.providerLogoPNG)
                 }
                 Button("Save Account") {
+                    if account.provider == "Other" || !candidates.contains(account.provider) {
+                        account.provider = customProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
                     account.enteredMinor = Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount)
                     account.balance = Double(account.enteredMinor ?? 0) / 100
                     onSave(account)
@@ -465,7 +660,7 @@ private struct SecondaryAccountEditor: View {
                 }.frame(maxWidth: .infinity)
                     .buttonStyle(.glassProminent)
                     .tint(SecondaryPalette.indigo)
-                    .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!exists && Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount) == nil))
+                    .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!exists && Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount) == nil) || ((account.provider == "Other" || !candidates.contains(account.provider)) && customProvider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
             .sheet(isPresented: $showingAdjustment) {
                 SecondaryAdjustmentForm(account: account, onAdjust: { id, target, note, date in
@@ -488,7 +683,10 @@ private struct SecondaryAccountEditor: View {
                 }
             }
             .onAppear {
-                if exists { amount = account.balance.formatted(.number.grouping(.never).precision(.fractionLength(2))) }
+                if exists {
+                    amount = account.balance.formatted(.number.grouping(.never).precision(.fractionLength(2)))
+                    if !candidates.contains(account.provider) { customProvider = account.provider }
+                }
             }
         }
     }
@@ -1494,8 +1692,11 @@ private struct SecondaryCategoriesEditor: View {
                             Text("Income").tag(Stage1Kind.income)
                         }
                         Picker("Icon", selection: $draft.icon) {
-                            ForEach(icons, id: \.self) { icon in Image(systemName: icon).tag(icon) }
+                            ForEach(Array(Set(icons + PocketCategoryGlyph.brands + [draft.icon])).sorted(), id: \.self) { icon in
+                                HStack { PocketCategoryGlyph(key: icon); Text(icon) }.tag(icon)
+                            }
                         }.pickerStyle(.navigationLink)
+                        PocketIconUpload(title: "Custom category icon", data: $draft.customIconPNG).id(draft.id)
                         HStack {
                             Button(editing ? "Save Category" : "Add Category") { save() }
                                 .buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
@@ -1505,7 +1706,7 @@ private struct SecondaryCategoriesEditor: View {
                     }.pocketSecondaryCard()
                     ForEach(categories) { category in
                         HStack {
-                            SecondaryIcon(name: category.icon)
+                            PocketCategoryGlyph(key: category.icon, custom: category.customIconPNG, size: 34)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(category.name).font(.subheadline.bold())
                                 Text(category.kind.rawValue.uppercased()).font(.caption2).foregroundStyle(.secondary)

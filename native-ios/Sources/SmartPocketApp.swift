@@ -92,6 +92,7 @@ struct PocketEntry: Codable, Identifiable, Equatable {
     var categoryID: UUID? = nil
     var categoryName: String? = nil
     var categoryIcon: String? = nil
+    var categoryIconPNG: Data? = nil
     var signedAmount: Int { kind == .income ? minorUnits : (kind == .expense ? -minorUnits : 0) }
 
 }
@@ -290,7 +291,7 @@ struct PocketTabs: View {
         (ledger?.entries ?? []).compactMap { e in
             guard let kind = EntryKind(rawValue: e.kind.rawValue), let amount = Int(exactly: e.minor) else { return nil }
             let selected = ledger?.categories?.first(where: { $0.id == e.categoryID })
-            return PocketEntry(id: e.id, title: e.title, minorUnits: amount, kind: kind, account: e.accountID, target: e.targetID, category: (selected?.name ?? e.category).flatMap(PocketCategory.init(rawValue:)), date: e.date, categoryID: selected?.id, categoryName: selected?.name ?? e.category, categoryIcon: selected?.icon)
+            return PocketEntry(id: e.id, title: e.title, minorUnits: amount, kind: kind, account: e.accountID, target: e.targetID, category: (selected?.name ?? e.category).flatMap(PocketCategory.init(rawValue:)), date: e.date, categoryID: selected?.id, categoryName: selected?.name ?? e.category, categoryIcon: selected?.icon, categoryIconPNG: selected?.customIconPNG)
         }
     }
     private var month: [PocketEntry] {
@@ -299,7 +300,7 @@ struct PocketTabs: View {
     private var adjustedAccounts: [PocketSecondaryAccount] {
         guard let ledger, let balances = try? ledger.balances() else { return [] }
         return ledger.accounts.map { a in
-            PocketSecondaryAccount(id: a.id, name: a.name, provider: a.provider, type: a.type, bucket: a.bucket, balance: Double(balances[a.id] ?? 0) / 100, liquid: a.liquid, currentMinor: balances[a.id], isPrimary: a.isPrimary == true)
+            PocketSecondaryAccount(id: a.id, name: a.name, provider: a.provider, type: a.type, bucket: a.bucket, balance: Double(balances[a.id] ?? 0) / 100, liquid: a.liquid, currentMinor: balances[a.id], isPrimary: a.isPrimary == true, providerLogoPNG: a.providerLogoPNG)
         }
     }
     private var balance: Int {
@@ -313,6 +314,7 @@ struct PocketTabs: View {
                 if let index = candidate.accounts.firstIndex(where: { $0.id == item.id }) {
                     candidate.accounts[index].name = item.name
                     candidate.accounts[index].provider = item.provider
+                    candidate.accounts[index].providerLogoPNG = item.providerLogoPNG
                     candidate.accounts[index].type = item.type
                     candidate.accounts[index].bucket = item.bucket
                     candidate.accounts[index].liquid = item.liquid
@@ -322,6 +324,7 @@ struct PocketTabs: View {
                     var added = Stage1Account(id: item.id, name: item.name, liquid: item.liquid, openingMinor: minor, provider: item.provider, type: item.type, bucket: item.bucket)
                     added.createdAt = Date()
                     added.isPrimary = item.isPrimary
+                    added.providerLogoPNG = item.providerLogoPNG
                     candidate.accounts.append(added)
                 }
             }
@@ -826,9 +829,8 @@ private struct PocketLedgerRow: View {
     var body: some View {
         HStack(spacing: 13) {
             let category = entry.category ?? .other
-            Image(systemName: entry.kind == .transfer ? "arrow.left.arrow.right" : (entry.categoryIcon ?? category.icon))
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(category.foreground).frame(width: 43, height: 43)
+            PocketCategoryGlyph(key: entry.kind == .transfer ? "arrow.left.arrow.right" : (entry.categoryIcon ?? category.icon), custom: entry.categoryIconPNG, tint: category.foreground, size: 27)
+                .frame(width: 43, height: 43)
                 .background(category.tint, in: Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.kind == .adjustment ? "Adjustment" : entry.kind == .investment ? "Investment P/L" : entry.title).font(.subheadline.weight(.semibold))
@@ -994,12 +996,11 @@ private struct PocketTransactionSheet: View {
     }
     private var selectedCategory: Stage1Category? { availableCategories.first(where: { $0.id == selectedCategoryID }) }
     private var kinds: [Stage1Category] {
-        let names = kind == .income ? ["Salary", "Business", "Other"] : ["Bills", "Education", "Food", "Shopping"]
+        let names = kind == .income ? ["Salary", "Business", "Other"] : ["Bills", "Education", "Food", "Health", "Shopping"]
         let preferred = names.compactMap { name in availableCategories.first(where: { $0.name == name }) }
-        var visible = preferred
-        if let selectedCategory, !visible.contains(where: { $0.id == selectedCategory.id }) { visible.append(selectedCategory) }
-        return visible.isEmpty ? Array(availableCategories.prefix(4)) : visible
+        return preferred + availableCategories.filter { candidate in !preferred.contains(where: { $0.id == candidate.id }) }
     }
+    @State private var expandedAccountMenu: String?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -1018,16 +1019,17 @@ private struct PocketTransactionSheet: View {
                     }.pickerStyle(.segmented)
                     VStack(alignment: .leading, spacing: 10) {
                         caption("AMOUNT")
-                        HStack(spacing: 7) {
+                        HStack(spacing: 10) {
                             Text("RM").foregroundStyle(PocketPalette.ink)
                             TextField("0.00", text: $amount)
                                 .keyboardType(.decimalPad)
                                 .focused($focusedField, equals: .amount)
                                 .accessibilityLabel("Amount (MYR)")
+                                .padding(.horizontal, 10)
+                                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(PocketPalette.line) }
                         }.font(.system(.largeTitle, weight: .bold)).monospacedDigit()
-                    }.padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                        Divider()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                     if kind != .transfer {
                         VStack(alignment: .leading, spacing: 14) {
                             HStack {
@@ -1036,7 +1038,8 @@ private struct PocketTransactionSheet: View {
                                 Button("Manage") { showingCategories = true }.font(.subheadline)
                                     .accessibilityIdentifier("transaction.category.manage")
                             }
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4), spacing: 12) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                              HStack(alignment: .top, spacing: 15) {
                                 ForEach(kinds) { value in
                                     Button {
                                         selectedCategoryID = value.id
@@ -1044,15 +1047,16 @@ private struct PocketTransactionSheet: View {
                                         let selected = selectedCategoryID == value.id
                                         let palette = PocketCategory(rawValue: value.name) ?? .other
                                         VStack(spacing: 7) {
-                                            Image(systemName: value.icon).font(.system(size: 21)).foregroundStyle(palette.foreground)
+                                            PocketCategoryGlyph(key: value.icon, custom: value.customIconPNG, tint: palette.foreground, size: 29)
                                                 .frame(width: 52, height: 52)
                                                 .background(selected ? palette.tint : PocketPalette.card, in: RoundedRectangle(cornerRadius: 16))
                                                 .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? PocketPalette.blue : PocketPalette.line, lineWidth: 1) }
-                                            Text(value.name).font(.caption.weight(.medium)).foregroundStyle(.primary)
-                                        }.frame(maxWidth: .infinity)
+                                            Text(value.name).font(.caption.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                                        }.frame(width: 75)
                                     }.buttonStyle(.plain)
                                     .accessibilityAddTraits(selectedCategoryID == value.id ? .isSelected : [])
                                 }
+                              }
                             }
                         }
                     }
@@ -1129,12 +1133,15 @@ private struct PocketTransactionSheet: View {
                         Button {
                             selectedCategoryID = option.id
                             showingCategories = false
-                        } label: { Label(option.name, systemImage: option.icon) }
+                        } label: {
+                            HStack { PocketCategoryGlyph(key: option.icon, custom: option.customIconPNG); Text(option.name) }
+                        }
                             .accessibilityIdentifier("transaction.category.option." + option.name)
                     }.navigationTitle("Categories")
                 }.presentationDragIndicator(.visible)
             }
             .onChange(of: kind) { _, value in
+                expandedAccountMenu = nil
                 if selectedCategory == nil {
                     let preferred = value == .income ? "Salary" : "Bills"
                     selectedCategoryID = availableCategories.first(where: { $0.name == preferred })?.id ?? availableCategories.first?.id
@@ -1192,22 +1199,42 @@ private struct PocketTransactionSheet: View {
     }
 
     private func accountMenu(selection: Binding<UUID>, name: String) -> some View {
-        Menu {
-            Picker(name, selection: selection) {
-                ForEach(name == "Destination" ? accounts : accounts.filter { $0.type.lowercased() != "investment" }) { option in
-                    Text(option.name)
+        let choices = name == "Destination" ? accounts : accounts.filter { $0.type.lowercased() != "investment" }
+        let selected = choices.first(where: { $0.id == selection.wrappedValue })
+        return VStack(spacing: 0) {
+            Button {
+                focusedField = nil
+                expandedAccountMenu = expandedAccountMenu == name ? nil : name
+            } label: {
+                HStack(spacing: 12) {
+                    if let selected {
+                        PocketProviderAvatar(provider: selected.provider, type: selected.type, custom: selected.providerLogoPNG)
+                        Text(selected.name).foregroundStyle(.primary)
+                    } else { Text("Select account") }
+                    Spacer()
+                    Image(systemName: expandedAccountMenu == name ? "chevron.up" : "chevron.down").foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }.buttonStyle(.plain).accessibilityIdentifier("transaction.account." + name)
+            if expandedAccountMenu == name {
+                ForEach(choices) { option in
+                    Button {
+                        selection.wrappedValue = option.id
+                        expandedAccountMenu = nil
+                    } label: {
+                        HStack(spacing: 12) {
+                            PocketProviderAvatar(provider: option.provider, type: option.type, custom: option.providerLogoPNG, size: 34)
+                            Text(option.name).foregroundStyle(.primary)
+                            Spacer()
+                            if option.id == selection.wrappedValue { Image(systemName: "checkmark").foregroundStyle(PocketPalette.blue) }
+                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(option.id == selection.wrappedValue ? PocketPalette.lavender : Color.clear)
+                    }.buttonStyle(.plain)
+                        .accessibilityAddTraits(option.id == selection.wrappedValue ? .isSelected : [])
                         .accessibilityIdentifier("transaction.account.option." + name + "." + option.id.uuidString)
-                        .tag(option.id)
                 }
             }
-        } label: {
-            HStack {
-                Label(accounts.first(where: { $0.id == selection.wrappedValue })?.name ?? "Select account", systemImage: "wallet.bifold.fill")
-                Spacer()
-                Image(systemName: "chevron.down")
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.buttonStyle(.glass).controlSize(.large)
-            .accessibilityIdentifier("transaction.account." + name)
+        }.background(PocketPalette.card, in: RoundedRectangle(cornerRadius: 14))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     private func caption(_ title: String) -> some View {

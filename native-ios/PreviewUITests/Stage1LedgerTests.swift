@@ -1,6 +1,39 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testCustomIconBoundsRoundTripAndLedgerInvariant() throws {
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD2sAAAAASUVORK5CYII="))
+        XCTAssertTrue(Stage1CustomIcon.valid(png))
+        XCTAssertFalse(Stage1CustomIcon.valid(Data(repeating: 0, count: 64 * 1024 + 1)))
+        var oversized = png
+        oversized[16] = 1
+        XCTAssertFalse(Stage1CustomIcon.valid(oversized))
+        XCTAssertFalse(Stage1CustomIcon.valid(Data("not an image".utf8)))
+        var fixture = flutterSchema2BackupFixture(uid: "icon-fixture")
+        var collections = try XCTUnwrap(fixture["collections"] as? [String: [[String: Any]]])
+        var cats = try XCTUnwrap(collections["categories"])
+        var categoryData = try XCTUnwrap(cats[0]["data"] as? [String: Any])
+        categoryData["icon"] = "shopee"
+        cats[0]["data"] = categoryData
+        collections["categories"] = cats
+        fixture["collections"] = collections
+        let backup = try Stage1FlutterMigration.prepare(JSONSerialization.data(withJSONObject: fixture),
+            sourceTimeZone: XCTUnwrap(TimeZone(secondsFromGMT: 0)))
+        XCTAssertEqual(backup.ledger.categories?.first?.icon, "shopee")
+        var candidate = backup.ledger
+        let previous = try candidate.balances()
+        var category = try XCTUnwrap(candidate.categories?.first)
+        category.customIconPNG = png
+        try candidate.saveCategory(category)
+        candidate.accounts[0].providerLogoPNG = png
+        let roundTrip = try Stage1NativeBackup.decode(Stage1NativeBackup(ledger: candidate).encoded())
+        XCTAssertEqual(try roundTrip.ledger.balances(), previous)
+        XCTAssertEqual(roundTrip.ledger.accounts[0].providerLogoPNG, png)
+        XCTAssertEqual(roundTrip.ledger.categories?.first?.customIconPNG, png)
+        candidate.accounts[0].providerLogoPNG = oversized
+        XCTAssertThrowsError(try Stage1NativeBackup(ledger: candidate).validated())
+    }
+
     func testPersonalStoreNeverSeedsAndRejectsWrongOwnerOrReplay() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
