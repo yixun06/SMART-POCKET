@@ -3,6 +3,9 @@ import Foundation
 import FirebaseCore
 import FirebaseAuth
 import FirebaseFirestore
+#if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+import GoogleSignIn
+#endif
 
 @MainActor
 final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
@@ -29,7 +32,14 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     private static func liveOptions() -> FirebaseOptions? {
         guard let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
               let options = FirebaseOptions(contentsOfFile: path),
-              options.projectID == liveProject, options.bundleID == "com.yixun.smartpocket.nativepreview", Bundle.main.bundleIdentifier == options.bundleID, options.googleAppID == "1:992557937003:ios:d530dbee1b0d05dc095c2e" else { return nil }
+              options.projectID == liveProject, Bundle.main.bundleIdentifier == options.bundleID else { return nil }
+        #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+        guard let config = GoogleDeviceAcceptanceConfiguration.load(), config.bundleID == options.bundleID,
+              config.googleAppID == options.googleAppID else { return nil }
+        #else
+        guard options.bundleID == "com.yixun.smartpocket.nativepreview",
+              options.googleAppID == "1:992557937003:ios:d530dbee1b0d05dc095c2e" else { return nil }
+        #endif
         return options
     }
 
@@ -75,6 +85,9 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
         return source
     }
 
+    #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+    private var acceptedDeviceUID: String?
+    #endif
     private let auth: Auth
     private let firestore: Firestore
     private let isolatedEmulator: Bool
@@ -87,20 +100,61 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
 
     var currentUID: String? {
         guard let user = auth.currentUser, !user.isAnonymous else { return nil }
+        #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+        guard acceptedDeviceUID == user.uid else { return nil }
+        #endif
         return user.uid
     }
 
+    #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+    func signInGoogleForDeviceAcceptance() async throws -> String {
+        guard !isolatedEmulator, let config = GoogleDeviceAcceptanceConfiguration.load(),
+              let presenter = GoogleDeviceAcceptanceConfiguration.presentingController() else {
+            throw GoogleDeviceAcceptanceError.configuration
+        }
+        try signOut()
+        GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: config.clientID)
+        do {
+            let google = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter)
+            try config.policy.checkGoogleSubject(google.user.userID)
+            guard let idToken = google.user.idToken?.tokenString, !idToken.isEmpty else {
+                throw GoogleDeviceAcceptanceError.configuration
+            }
+            let credential = GoogleAuthProvider.credential(withIDToken: idToken,
+                                                          accessToken: google.user.accessToken.tokenString)
+            let result = try await auth.signIn(with: credential)
+            try config.policy.checkFirebaseIdentity(uid: result.user.uid,
+                isNewUser: result.additionalUserInfo?.isNewUser,
+                googleSubjects: result.user.providerData.filter { $0.providerID == GoogleAuthProvider.id }.map { $0.uid })
+            acceptedDeviceUID = result.user.uid
+            guard currentUID == result.user.uid else { throw GoogleDeviceAcceptanceError.unexpectedFirebaseIdentity }
+            return result.user.uid
+        } catch {
+            try signOut()
+            let nsError = error as NSError
+            if error is CancellationError || (nsError.domain == "com.google.GIDSignIn" && nsError.code == -5) {
+                throw GoogleDeviceAcceptanceError.cancelled
+            }
+            throw error
+        }
+    }
+    #endif
+
     func signIn(email: String, password: String) async throws -> String {
+        #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+        throw GoogleDeviceAcceptanceError.configuration
+        #else
         try signOut()
         let result = try await auth.signIn(withEmail: email, password: password)
         guard currentUID == result.user.uid else { throw FlutterCloudBackupError.sessionChanged }
         return result.user.uid
+        #endif
     }
 
     // Synthetic provider acceptance only. This cannot be used to authenticate
     // against the live Firebase project, and is excluded from device builds.
     #if DEBUG && targetEnvironment(simulator)
-    func signInSeededGoogleFixture(idToken: String, expectedUID: String) async throws -> String {
+    func signInSeededGoogleFixture(idToken: String, expectedUID: String, expectedGoogleSubject: String) async throws -> String {
         guard isolatedEmulator, !expectedUID.isEmpty, !expectedUID.contains("/"),
               let bytes = idToken.data(using: .utf8),
               let fixture = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
@@ -110,6 +164,8 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
             throw FlutterCloudBackupError.unavailable
         }
         try signOut()
+        let policy = try GoogleDeviceAcceptancePolicy(expectedFirebaseUID: expectedUID, expectedGoogleProviderUID: expectedGoogleSubject)
+        try policy.checkGoogleSubject(subject)
         // The Auth emulator supports a mock Google ID token without an access token.
         // Use the pinned SDK's optional access-token initializer, not an empty token.
         let credential = OAuthProvider.credential(providerID: .google,
@@ -127,7 +183,13 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     }
     #endif
 
-    func signOut() throws { try auth.signOut() }
+    func signOut() throws {
+        #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+        acceptedDeviceUID = nil
+        GIDSignIn.sharedInstance.signOut()
+        #endif
+        try auth.signOut()
+    }
 
     func latestBackup() async throws -> FlutterCloudBackupDocument? {
         guard let uid = currentUID, !uid.isEmpty, !uid.contains("/") else {

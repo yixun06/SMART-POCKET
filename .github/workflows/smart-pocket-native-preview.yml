@@ -20,9 +20,10 @@ jobs:
           swift --version
           package="$RUNNER_TEMP/smart-pocket-ledger-tests"
           mkdir -p "$package/Sources/LedgerCore" "$package/Tests/LedgerCoreTests"
-          cp native-ios/Sources/Stage1Ledger.swift native-ios/Sources/FlutterCloudBackup.swift "$package/Sources/LedgerCore/"
+          cp native-ios/Sources/Stage1Ledger.swift native-ios/Sources/FlutterCloudBackup.swift native-ios/Sources/GoogleDeviceAcceptancePolicy.swift "$package/Sources/LedgerCore/"
           { printf '@testable import LedgerCore\nimport Foundation\n'; cat native-ios/PreviewUITests/Stage1LedgerTests.swift; } > "$package/Tests/LedgerCoreTests/Stage1LedgerTests.swift"
           cp native-ios/PreviewUITests/FlutterSchema2BackupFixture.swift "$package/Tests/LedgerCoreTests/"
+          cp native-ios/GoogleDeviceAcceptanceTests/PolicyTests.swift "$package/Tests/LedgerCoreTests/"
           cat > "$package/Package.swift" <<'SWIFT'
           // swift-tools-version: 5.9
           import PackageDescription
@@ -33,7 +34,7 @@ jobs:
           SWIFT
           swift test --package-path "$package"
   ios-compile:
-    if: "!contains(github.event.head_commit.message, '[firebase-emulator-preflight]')"
+    if: "!contains(github.event.head_commit.message, '[firebase-emulator-preflight]') && !contains(github.event.head_commit.message, '[google-device-build]')"
     # Standard Intel runner: temporary alternative to unavailable macOS ARM64 capacity.
     runs-on: macos-26-intel
     timeout-minutes: 40
@@ -122,3 +123,44 @@ jobs:
           else
             bash native-ios/firebase-emulator-preflight.sh
           fi
+
+  google-device-package:
+    if: contains(github.event.head_commit.message, '[google-device-build]')
+    needs: ledger-domain-tests
+    runs-on: macos-26-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build unsigned physical iPhone Google acceptance app
+        working-directory: native-ios
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          mkdir -p LocalFirebase
+          test ! -f LocalFirebase/GoogleService-Info.plist
+          test ! -f LocalFirebase/GoogleDeviceAcceptance.plist
+          xcodegen generate --spec project-firebase-google-device.yml
+          xcodebuild -project SmartPocketFirebaseGoogleDeviceCandidate.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/smart-pocket-google-device" CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build
+          app="$RUNNER_TEMP/smart-pocket-google-device/Build/Products/Debug-iphoneos/SmartPocketNative.app"
+          exe="$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
+          test "$(xcrun lipo -archs "$exe")" = arm64
+          xcrun vtool -show-build "$exe" | grep -Eq 'platform[[:space:]]+IOS$'
+          test ! -f "$app/embedded.mobileprovision"
+          test ! -f "$app/GoogleService-Info.plist"
+          test ! -f "$app/GoogleDeviceAcceptance.plist"
+          mkdir -p "$RUNNER_TEMP/device-package/Payload"
+          ditto "$app" "$RUNNER_TEMP/device-package/Payload/SmartPocketNative.app"
+          (cd "$RUNNER_TEMP/device-package"; ditto -c -k --keepParent Payload SmartPocket-unsigned-device.ipa; shasum -a 256 SmartPocket-unsigned-device.ipa > SHA256SUMS)
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/device-package/SOURCE_COMMIT"
+      - name: Upload unsigned artifact with no real identity configuration
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smart-pocket-unsigned-device
+          path: |
+            ${{ runner.temp }}/device-package/SmartPocket-unsigned-device.ipa
+            ${{ runner.temp }}/device-package/SHA256SUMS
+            ${{ runner.temp }}/device-package/SOURCE_COMMIT
+          if-no-files-found: error
+          retention-days: 3

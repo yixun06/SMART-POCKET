@@ -50,3 +50,5 @@ app.*.map.json
 /android/app/google-services.json
 /native-ios/LocalFirebase/
 /native-ios/SmartPocketFirebaseCandidate.xcodeproj/
+
+/native-ios/SmartPocketFirebaseGoogleDeviceCandidate.xcodeproj/

@@ -102,7 +102,13 @@ final class FirebaseEmulatorPreflightTests: XCTestCase {
         let source = try FirebaseFlutterBackupSource.openEmulator()
         defer { try? source.signOut() }
 
-        let uidA = try await source.signInSeededGoogleFixture(idToken: aGoogleToken, expectedUID: a.uid)
+        func subject(_ token: String) throws -> String {
+            let fields = try JSONSerialization.jsonObject(with: Data(token.utf8)) as? [String: Any]
+            return try XCTUnwrap(fields?["sub"] as? String)
+        }
+        let aSubject = try subject(aGoogleToken)
+        let bSubject = try subject(bGoogleToken)
+        let uidA = try await source.signInSeededGoogleFixture(idToken: aGoogleToken, expectedUID: a.uid, expectedGoogleSubject: aSubject)
         XCTAssertEqual(uidA, a.uid)
         let latest = try await source.latestBackup()
         XCTAssertEqual(latest?.id, "a-latest")
@@ -115,12 +121,12 @@ final class FirebaseEmulatorPreflightTests: XCTestCase {
 
         // Another existing Google identity must not be mistaken for A.
         do {
-            _ = try await source.signInSeededGoogleFixture(idToken: bGoogleToken, expectedUID: a.uid)
+            _ = try await source.signInSeededGoogleFixture(idToken: bGoogleToken, expectedUID: a.uid, expectedGoogleSubject: aSubject)
             XCTFail("Wrong Google UID was accepted.")
-        } catch {
+        } catch GoogleDeviceAcceptanceError.wrongGoogleAccount {
             XCTAssertNil(source.currentUID)
         }
-        let uidB = try await source.signInSeededGoogleFixture(idToken: bGoogleToken, expectedUID: b.uid)
+        let uidB = try await source.signInSeededGoogleFixture(idToken: bGoogleToken, expectedUID: b.uid, expectedGoogleSubject: bSubject)
         XCTAssertEqual(uidB, b.uid)
         let backupB = try await source.latestBackup()
         XCTAssertNil(backupB)

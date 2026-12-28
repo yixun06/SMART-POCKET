@@ -24,6 +24,10 @@ struct FlutterCloudBackupPanel: View {
                     Text("Demo emulators. Use synthetic credentials and backups.")
                 }
                 if uid == nil {
+                    #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+                    Text("Device acceptance only. Use the verified existing Google account; no new account or ledger writes are intended.")
+                    Button("Sign in with Google") { signInGoogle() }
+                    #else
                     Text("Sign in with your existing Flutter email and password.")
                     TextField("Email", text: $email)
                         .textContentType(.username)
@@ -33,6 +37,7 @@ struct FlutterCloudBackupPanel: View {
                     SecureField("Password", text: $password).textContentType(.password)
                     Button("Sign In") { signIn() }
                         .disabled(email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                    #endif
                 } else {
                     Button("Preview Latest Backup") { loadPreview() }
                     Button("Sign Out") { signOut() }
@@ -44,7 +49,9 @@ struct FlutterCloudBackupPanel: View {
                             LabeledContent("Total balance", value: ringgit(Int(summary.totalMinor)))
                             LabeledContent("Exported", value: summary.exportedAt.formatted(date: .abbreviated, time: .shortened))
                             Text("Source time zone: " + TimeZone.current.identifier)
+                            #if !SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
                             Button("Replace Local Ledger", role: .destructive) { confirming = true }
+                            #endif
                         }
                     }
                 }
@@ -70,6 +77,28 @@ struct FlutterCloudBackupPanel: View {
             Text("This imports the reviewed backup into this app. Imported recurring plans are paused. A recovery copy is retained. Imported data stays on this device after sign-out.")
         }
     }
+
+    #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+    private func signInGoogle() {
+        busy = true
+        notice = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let adapter = try FirebaseFlutterBackupSource.open()
+                source = adapter
+                uid = try await adapter.signInGoogleForDeviceAcceptance()
+                notice = "Existing Firebase identity verified."
+            } catch GoogleDeviceAcceptanceError.cancelled {
+                notice = "Google sign-in cancelled."
+            } catch GoogleDeviceAcceptanceError.wrongGoogleAccount {
+                notice = "This is not the verified Google account. No Firebase exchange was attempted."
+            } catch {
+                notice = "Google acceptance failed. Check the private device configuration and existing account."
+            }
+        }
+    }
+    #endif
 
     private func signIn() {
         let address = email.trimmingCharacters(in: .whitespacesAndNewlines)

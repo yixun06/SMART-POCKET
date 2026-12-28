@@ -22,6 +22,7 @@ targets:
       - Sources/MonthlyReportPDF.swift
       - Sources/NativeBackupDocument.swift
       - Sources/FirebaseFlutterBackupSource.swift
+      - Sources/GoogleDeviceAcceptancePolicy.swift
     info:
       path: EmulatorHost-Info.plist
       properties:

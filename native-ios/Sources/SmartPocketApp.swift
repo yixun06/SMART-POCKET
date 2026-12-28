@@ -105,6 +105,9 @@ struct SmartPocketApp: App {
     var body: some Scene {
         WindowGroup {
             PocketTabs().tint(PocketPalette.blue)
+            #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
+                .onOpenURL { GoogleDeviceAcceptanceConfiguration.handle($0) }
+            #endif
         }
     }
 }
