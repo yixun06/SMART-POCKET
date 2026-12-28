@@ -1068,6 +1068,112 @@ extension Stage1Store {
     }
 }
 
+// Personal ledger storage is deliberately separate from Stage1Store's preview
+// UserDefaults suites. The caller supplies the verified Firebase session UID
+// on every operation. Missing storage means onboarding, not demo data.
+enum Stage1PersonalStoreError: Error, Equatable {
+    case identityMismatch, alreadyInitialized, notInitialized, staleRevision, invalidSource
+}
+
+struct Stage1PersonalSnapshot: Codable, Equatable {
+    let version: Int
+    let ownerUID: String
+    let revision: Int64
+    let ledger: Stage1Ledger
+}
+
+struct Stage1PersonalStore {
+    let fileURL: URL
+    let expectedOwnerUID: String
+    private static let lock = NSLock()
+
+    private func authorized(_ uid: String?) throws -> String {
+        guard let uid, !uid.isEmpty, !uid.contains("/"),
+              uid == uid.trimmingCharacters(in: .whitespacesAndNewlines),
+              uid == expectedOwnerUID else { throw Stage1PersonalStoreError.identityMismatch }
+        return uid
+    }
+
+    private func validateOrigin(_ ledger: Stage1Ledger, owner: String) throws {
+        guard let archive = ledger.flutterMigrationArchive,
+              let source = try JSONSerialization.jsonObject(with: archive.sourceJSON) as? [String: Any],
+              source["uid"] as? String == owner else { throw Stage1PersonalStoreError.invalidSource }
+    }
+
+    private func read(owner: String) throws -> Stage1PersonalSnapshot? {
+        let bytes: Data
+        do { bytes = try Data(contentsOf: fileURL) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+        guard !bytes.isEmpty, bytes.count <= Stage1NativeBackup.maximumBytes else {
+            throw Stage1Error.corruptData
+        }
+        let snapshot = try JSONDecoder().decode(Stage1PersonalSnapshot.self, from: bytes)
+        guard snapshot.ownerUID == owner else { throw Stage1PersonalStoreError.identityMismatch }
+        guard snapshot.version == 1, snapshot.revision > 0 else { throw Stage1Error.corruptData }
+        _ = try Stage1NativeBackup(ledger: snapshot.ledger).validated()
+        try validateOrigin(snapshot.ledger, owner: owner)
+        return snapshot
+    }
+
+    private func write(_ snapshot: Stage1PersonalSnapshot) throws {
+        _ = try Stage1NativeBackup(ledger: snapshot.ledger).validated()
+        let bytes = try JSONEncoder().encode(snapshot)
+        guard bytes.count <= Stage1NativeBackup.maximumBytes else { throw Stage1Error.corruptData }
+        var directory = fileURL.deletingLastPathComponent()
+        #if os(iOS)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete])
+        // Do not silently replicate this local-only financial store to iCloud
+        // device backup. The separate export/backup feature is explicit.
+        var resource = URLResourceValues()
+        resource.isExcludedFromBackup = true
+        try directory.setResourceValues(resource)
+        try bytes.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        #else
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try bytes.write(to: fileURL, options: [.atomic])
+        #endif
+    }
+
+    func load(verifiedUID: String?) throws -> Stage1PersonalSnapshot? {
+        let owner = try authorized(verifiedUID)
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        return try read(owner: owner)
+    }
+
+    // Only a reviewed migration can create a personal ledger. A second
+    // import never replaces existing funds, even if the backup is identical.
+    func initializeFromFlutter(_ backup: Stage1NativeBackup, verifiedUID: String?) throws -> Stage1PersonalSnapshot {
+        let owner = try authorized(verifiedUID)
+        let checked = try backup.validated()
+        try validateOrigin(checked.ledger, owner: owner)
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        guard try read(owner: owner) == nil else { throw Stage1PersonalStoreError.alreadyInitialized }
+        let result = Stage1PersonalSnapshot(version: 1, ownerUID: owner, revision: 1, ledger: checked.ledger)
+        try write(result)
+        return result
+    }
+
+    // Compare the entire reviewed snapshot, not just a mutable in-memory
+    // ledger. Stale editors cannot overwrite a newer transaction.
+    func save(_ candidate: Stage1Ledger, replacing expected: Stage1PersonalSnapshot,
+              verifiedUID: String?) throws -> Stage1PersonalSnapshot {
+        let owner = try authorized(verifiedUID)
+        guard expected.ownerUID == owner else { throw Stage1PersonalStoreError.identityMismatch }
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        guard let current = try read(owner: owner) else { throw Stage1PersonalStoreError.notInitialized }
+        guard current == expected else { throw Stage1PersonalStoreError.staleRevision }
+        guard candidate.flutterMigrationArchive == current.ledger.flutterMigrationArchive else {
+            throw Stage1PersonalStoreError.invalidSource
+        }
+        let (revision, overflow) = current.revision.addingReportingOverflow(1)
+        guard !overflow else { throw Stage1Error.overflow }
+        let next = Stage1PersonalSnapshot(version: 1, ownerUID: owner, revision: revision, ledger: candidate)
+        try write(next)
+        return next
+    }
+}
+
 // Local-only reader for the original Flutter BackupService schema v2.
 // The raw source and crosswalk are retained in the migrated snapshot. This
 // converter explicitly rejects ambiguous financial history and unsupported

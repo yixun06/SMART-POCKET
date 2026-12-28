@@ -1,7 +1,7 @@
 name: SwiftUI iOS compile
 on:
   push:
-    branches: [preview/smart-pocket-swiftui]
+    branches: [preview/smart-pocket-swiftui, feature/smart-pocket-personal-ios]
     paths: ['native-ios/**', 'firebase.emulator.json', '.github/workflows/smart-pocket-native-preview.yml', '.github/scripts/xcode-crash-summary.py', '.github/scripts/check-swift-utf8.py']
 permissions:
   contents: read
@@ -125,7 +125,7 @@ jobs:
           fi
 
   google-device-package:
-    if: contains(github.event.head_commit.message, '[google-device-build]')
+    if: github.ref == 'refs/heads/feature/smart-pocket-personal-ios' || contains(github.event.head_commit.message, '[google-device-build]')
     needs: ledger-domain-tests
     runs-on: macos-26-intel
     timeout-minutes: 50

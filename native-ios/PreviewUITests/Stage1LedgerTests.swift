@@ -1,6 +1,67 @@
 import XCTest
 
 final class Stage1LedgerTests: XCTestCase {
+    func testPersonalStoreNeverSeedsAndRejectsWrongOwnerOrReplay() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("personal.json")
+        let owner = "fixture-owner-a"
+        let store = Stage1PersonalStore(fileURL: file, expectedOwnerUID: owner)
+        XCTAssertNil(try store.load(verifiedUID: owner))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertThrowsError(try store.load(verifiedUID: nil))
+        XCTAssertThrowsError(try store.load(verifiedUID: "fixture-owner-b"))
+        let source = try JSONSerialization.data(withJSONObject: flutterSchema2BackupFixture(uid: owner))
+        let foreign = try JSONSerialization.data(withJSONObject: flutterSchema2BackupFixture(uid: "fixture-owner-b"))
+        let tz = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let backup = try Stage1FlutterMigration.prepare(source, sourceTimeZone: tz)
+        XCTAssertThrowsError(try store.initializeFromFlutter(
+            Stage1FlutterMigration.prepare(foreign, sourceTimeZone: tz), verifiedUID: owner))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let initial = try store.initializeFromFlutter(backup, verifiedUID: owner)
+        XCTAssertEqual(initial.revision, 1)
+        XCTAssertEqual(initial.ledger.accounts.count, 2)
+        XCTAssertEqual(initial.ledger.entries.count, 4)
+        XCTAssertEqual(try initial.ledger.balances().values.reduce(0, +), 5700)
+        XCTAssertEqual(try store.load(verifiedUID: owner), initial)
+        XCTAssertThrowsError(try store.initializeFromFlutter(backup, verifiedUID: owner))
+        let another = Stage1PersonalStore(fileURL: file, expectedOwnerUID: "fixture-owner-b")
+        XCTAssertThrowsError(try another.load(verifiedUID: "fixture-owner-b"))
+        XCTAssertEqual(try store.load(verifiedUID: owner), initial)
+    }
+
+    func testPersonalStorePersistsAndRejectsStaleOrCorruptWrites() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("personal.json")
+        let owner = "fixture-owner"
+        let store = Stage1PersonalStore(fileURL: file, expectedOwnerUID: owner)
+        let source = try JSONSerialization.data(withJSONObject: flutterSchema2BackupFixture(uid: owner))
+        let backup = try Stage1FlutterMigration.prepare(source, sourceTimeZone: XCTUnwrap(TimeZone(secondsFromGMT: 0)))
+        let initial = try store.initializeFromFlutter(backup, verifiedUID: owner)
+        var update = initial.ledger
+        update.profileName = "Personal fixture"
+        let saved = try store.save(update, replacing: initial, verifiedUID: owner)
+        XCTAssertEqual(saved.revision, 2)
+        XCTAssertEqual(try Stage1PersonalStore(fileURL: file, expectedOwnerUID: owner).load(verifiedUID: owner), saved)
+        XCTAssertThrowsError(try store.save(update, replacing: initial, verifiedUID: owner))
+        XCTAssertThrowsError(try store.save(update, replacing: saved, verifiedUID: nil))
+        var invalid = update
+        invalid.profileName = ""
+        XCTAssertThrowsError(try store.save(invalid, replacing: saved, verifiedUID: owner))
+        XCTAssertEqual(try store.load(verifiedUID: owner), saved)
+        var missingOrigin = update
+        missingOrigin.flutterMigrationArchive = nil
+        XCTAssertThrowsError(try store.save(missingOrigin, replacing: saved, verifiedUID: owner))
+        XCTAssertEqual(try store.load(verifiedUID: owner), saved)
+        let corrupt = Data("broken".utf8)
+        try corrupt.write(to: file)
+        XCTAssertThrowsError(try store.load(verifiedUID: owner))
+        XCTAssertThrowsError(try store.initializeFromFlutter(backup, verifiedUID: owner))
+        XCTAssertThrowsError(try store.save(update, replacing: saved, verifiedUID: owner))
+        XCTAssertEqual(try Data(contentsOf: file), corrupt)
+    }
+
     func testMonthlyReportUsesExactSelectedMonthAndExcludesNonCashflow() throws {
         let a = UUID(), b = UUID()
         let date = try XCTUnwrap(Stage1Ledger.recurringDate("2026-12-24"))

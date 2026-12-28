@@ -13,7 +13,7 @@ targets:
     info:
       path: LocalFirebase/GoogleDevice-Info.plist
       properties:
-        CFBundleDisplayName: Smart Pocket Google Preview
+        CFBundleDisplayName: Smart Pocket
         FirebaseAppDelegateProxyEnabled: false
         UILaunchScreen: {}
     dependencies:
@@ -28,6 +28,6 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: NO
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SMART_POCKET_FIREBASE_BACKUP SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SMART_POCKET_FIREBASE_BACKUP SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE SMART_POCKET_PERSONAL_IOS"
         OTHER_LDFLAGS: "$(inherited) -ObjC"
         ENABLE_DEBUG_DYLIB: NO

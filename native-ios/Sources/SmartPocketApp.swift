@@ -104,13 +104,135 @@ func ringgit(_ minorUnits: Int) -> String {
 struct SmartPocketApp: App {
     var body: some Scene {
         WindowGroup {
-            PocketTabs().tint(PocketPalette.blue)
+            Group {
+                #if SMART_POCKET_PERSONAL_IOS
+                PersonalPocketRoot()
+                #else
+                PocketTabs()
+                #endif
+            }
+            .tint(PocketPalette.blue)
             #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
-                .onOpenURL { GoogleDeviceAcceptanceConfiguration.handle($0) }
+            .onOpenURL { GoogleDeviceAcceptanceConfiguration.handle($0) }
             #endif
         }
     }
 }
+
+#if SMART_POCKET_PERSONAL_IOS
+@MainActor
+private struct PersonalPocketRoot: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var source: FirebaseFlutterBackupSource?
+    @State private var store: Stage1PersonalStore?
+    @State private var snapshot: Stage1PersonalSnapshot?
+    @State private var uid: String?
+    @State private var preview: FlutterCloudBackupPreview?
+    @State private var notice: String?
+    @State private var busy = false
+    @State private var confirming = false
+
+    var body: some View {
+        Group {
+            if let source, let store, let snapshot, source.currentUID == snapshot.ownerUID {
+                PocketTabs(personalStore: store, initialPersonalSnapshot: snapshot,
+                           verifiedPersonalUID: { source.currentUID }, onPersonalSignOut: signOut)
+                    .id(snapshot.ownerUID)
+            } else {
+                NavigationStack {
+                    Form {
+                        Section {
+                            Text("Your personal ledger is private to this device. Sign in with your existing Google account.")
+                            if uid == nil {
+                                Button("Sign in with Google", action: signIn)
+                            } else {
+                                Button("Preview latest Flutter backup", action: loadPreview)
+                                Button("Sign out", role: .destructive, action: signOut)
+                            }
+                        }
+                        if let preview {
+                            Section("Review your backup") {
+                                LabeledContent("Accounts", value: String(preview.summary.accountCount))
+                                LabeledContent("Transactions", value: String(preview.summary.transactionCount))
+                                LabeledContent("Total balance", value: ringgit(Int(preview.summary.totalMinor)))
+                                LabeledContent("Exported", value: preview.summary.exportedAt.formatted(date: .abbreviated, time: .shortened))
+                                Button("Import into this device") { confirming = true }
+                            }
+                        }
+                        if busy { ProgressView() }
+                        if let notice { Text(notice).font(.footnote) }
+                    }
+                    .disabled(busy)
+                    .navigationTitle("Smart Pocket")
+                    .alert("Import this reviewed backup?", isPresented: $confirming) {
+                        Button("Import") { importBackup() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This creates your native personal ledger once. Flutter data stays unchanged. Check the backup date before importing.")
+                    }
+                }
+            }
+        }
+        .overlay {
+            if scenePhase != .active { Color(uiColor: .systemBackground).ignoresSafeArea().accessibilityHidden(true) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, let uid, source?.currentUID != uid { signOut() }
+        }
+    }
+
+    private func signIn() {
+        guard !busy else { return }
+        busy = true; notice = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let adapter = try FirebaseFlutterBackupSource.open()
+                source = adapter
+                let verified = try await adapter.signInGoogleForDeviceAcceptance()
+                guard adapter.currentUID == verified else { throw FlutterCloudBackupError.sessionChanged }
+                let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let personalStore = Stage1PersonalStore(fileURL: directory.appendingPathComponent("SmartPocketPersonal", isDirectory: true).appendingPathComponent("ledger.json"), expectedOwnerUID: verified)
+                let existing = try personalStore.load(verifiedUID: adapter.currentUID)
+                uid = verified; store = personalStore; snapshot = existing
+                if existing == nil { notice = "No local personal ledger yet. Review your latest Flutter backup." }
+            } catch {
+                signOut()
+                notice = "Unable to verify your account or read the protected ledger. Existing data has not been changed."
+            }
+        }
+    }
+
+    private func loadPreview() {
+        guard !busy, snapshot == nil, let source, let uid, source.currentUID == uid else { return }
+        preview = nil; notice = nil; busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                preview = try await FlutterCloudBackupPreview.load(from: source, for: uid, sourceTimeZone: .current)
+                if preview == nil { notice = "No cloud backup was found." }
+            } catch { notice = "Unable to review the backup. No financial data was changed." }
+        }
+    }
+
+    private func importBackup() {
+        guard let preview, let source, let uid, let store, snapshot == nil,
+              source.currentUID == uid, preview.ownerUID == uid else { return }
+        do {
+            snapshot = try store.initializeFromFlutter(preview.backup, verifiedUID: source.currentUID)
+            self.preview = nil; notice = nil
+        } catch { notice = "Import blocked. Existing data has been preserved." }
+    }
+
+    private func signOut() {
+        // Lock the visible ledger even if the provider sign-out reports failure.
+        snapshot = nil; preview = nil; uid = nil; store = nil; confirming = false
+        do { try source?.signOut(); notice = nil }
+        catch { notice = "Ledger locked. Google sign-out reported an error; sign in again to continue." }
+        source = nil
+    }
+}
+#endif
 
 struct PocketTabs: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -130,6 +252,11 @@ struct PocketTabs: View {
         }
     }
     @Environment(\.scenePhase) private var scenePhase
+    var personalStore: Stage1PersonalStore? = nil
+    var initialPersonalSnapshot: Stage1PersonalSnapshot? = nil
+    var verifiedPersonalUID: (() -> String?)? = nil
+    var onPersonalSignOut: (() -> Void)? = nil
+    @State private var personalSnapshot: Stage1PersonalSnapshot?
     @State private var ledger: Stage1Ledger?
     @State private var storageError: String?
     @AppStorage("smart-pocket-native-parity-lazy") private var legacyLazyMode = false
@@ -148,6 +275,16 @@ struct PocketTabs: View {
     @State private var modal: Modal?
     @State private var showingLedger = false
     @State private var ledgerEdit: PocketEntry?
+
+    init(personalStore: Stage1PersonalStore? = nil,
+         initialPersonalSnapshot: Stage1PersonalSnapshot? = nil,
+         verifiedPersonalUID: (() -> String?)? = nil,
+         onPersonalSignOut: (() -> Void)? = nil) {
+        self.personalStore = personalStore
+        self.initialPersonalSnapshot = initialPersonalSnapshot
+        self.verifiedPersonalUID = verifiedPersonalUID
+        self.onPersonalSignOut = onPersonalSignOut
+    }
 
     private var entries: [PocketEntry] {
         (ledger?.entries ?? []).compactMap { e in
@@ -282,16 +419,29 @@ struct PocketTabs: View {
         return .standard
         #endif
     }
+    private func saveLedger(_ candidate: Stage1Ledger) throws {
+        if let personalStore {
+            guard let expected = personalSnapshot,
+                  let verified = verifiedPersonalUID?() else { throw Stage1PersonalStoreError.identityMismatch }
+            personalSnapshot = try personalStore.save(candidate, replacing: expected, verifiedUID: verified)
+        } else {
+            #if SMART_POCKET_PERSONAL_IOS
+            throw Stage1PersonalStoreError.identityMismatch
+            #else
+            try Stage1Store(defaults: ledgerDefaults).save(candidate)
+            #endif
+        }
+        ledger = candidate
+    }
     private func persist(_ candidate: Stage1Ledger) {
-        do { try Stage1Store(defaults: ledgerDefaults).save(candidate); ledger = candidate }
+        do { try saveLedger(candidate) }
         catch { storageError = "Unable to save ledger. Your existing data has been preserved." }
     }
     private func switchMode(_ lazy: Bool) -> String? {
         guard var candidate = ledger, storageError == nil else { return "Ledger is unavailable." }
         do {
             try candidate.switchMode(lazy: lazy, previousLazy: lazyMode)
-            try Stage1Store(defaults: ledgerDefaults).save(candidate)
-            ledger = candidate
+            try saveLedger(candidate)
             return nil
         } catch {
             return "Unable to switch mode. Your existing data has been preserved."
@@ -342,9 +492,18 @@ struct PocketTabs: View {
 
     private func nativeBackupSnapshot() -> Stage1Ledger? {
         guard storageError == nil else { return nil }
+        if let personalStore {
+            guard let verified = verifiedPersonalUID?(),
+                  let snapshot = try? personalStore.load(verifiedUID: verified),
+                  snapshot == personalSnapshot else { return nil }
+        }
         return ledger
     }
     private func restoreNativeBackup(_ backup: Stage1NativeBackup, _ expected: Stage1Ledger) -> String? {
+        #if SMART_POCKET_PERSONAL_IOS
+        return "Replacing a personal ledger is disabled."
+        #else
+        guard personalStore == nil else { return "Replacing a personal ledger is disabled." }
         guard storageError == nil, let current = ledger, current == expected else {
             return "Your ledger changed after preview. Select the backup again."
         }
@@ -353,6 +512,7 @@ struct PocketTabs: View {
             ledger = restored
             return nil
         } catch { return "The backup could not be restored. Your existing ledger was preserved." }
+        #endif
     }
 
     private func makeMonthlyReport(_ month: Date) throws -> Stage1MonthlyReport {
@@ -397,6 +557,8 @@ struct PocketTabs: View {
             onRecurringRun: runRecurring,
             onBackupSnapshot: nativeBackupSnapshot,
             onBackupRestore: restoreNativeBackup,
+            personalMode: personalStore != nil,
+            onPersonalSignOut: onPersonalSignOut,
             profileName: ledger?.profileName ?? "Smart Pocket",
             onProfileSave: saveProfileName
         )
@@ -415,8 +577,13 @@ struct PocketTabs: View {
                                     .accessibilityLabel("Operating mode")
                             }
                             ToolbarItem(placement: .topBarTrailing) {
-                                Button("Preview information", systemImage: "rectangle.portrait.and.arrow.right") { modal = .previewInfo }
-                                    .labelStyle(.iconOnly)
+                                if let onPersonalSignOut {
+                                    Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", action: onPersonalSignOut)
+                                        .labelStyle(.iconOnly)
+                                } else {
+                                    Button("Preview information", systemImage: "rectangle.portrait.and.arrow.right") { modal = .previewInfo }
+                                        .labelStyle(.iconOnly)
+                                }
                             }
                         }
                 }
@@ -435,6 +602,19 @@ struct PocketTabs: View {
         .onAppear {
             guard ledger == nil && storageError == nil else { return }
             do {
+                if let personalStore {
+                    guard let verified = verifiedPersonalUID?(),
+                          let current = try personalStore.load(verifiedUID: verified),
+                          current.ownerUID == initialPersonalSnapshot?.ownerUID else {
+                        throw Stage1PersonalStoreError.identityMismatch
+                    }
+                    personalSnapshot = current
+                    ledger = current.ledger
+                    return
+                }
+                #if SMART_POCKET_PERSONAL_IOS
+                throw Stage1PersonalStoreError.identityMismatch
+                #else
                 let store = Stage1Store(defaults: ledgerDefaults)
                 var state = try store.load()
                 let needsMigration = state.categories == nil || state.shortcuts == nil || state.monthlyBudgets == nil || state.recurringPlans == nil
@@ -453,16 +633,23 @@ struct PocketTabs: View {
                 if needsMigration { try store.save(state) }
                 ledger = state
                 _ = runRecurring()
+                #endif
             }
             catch { storageError = "Unable to load your ledger. Existing data has been preserved; saving is disabled." }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && ledger != nil { _ = runRecurring() }
+            if phase == .active && ledger != nil && personalStore == nil { _ = runRecurring() }
         }
         .safeAreaInset(edge: .top) {
             if let storageError { Text(storageError).font(.footnote).foregroundStyle(.white).padding(8).frame(maxWidth: .infinity).background(Color.red) }
         }
         .disabled(storageError != nil)
+        .overlay(alignment: .bottom) {
+            if storageError != nil, let onPersonalSignOut {
+                Button("Lock personal ledger", action: onPersonalSignOut)
+                    .buttonStyle(.borderedProminent).padding()
+            }
+        }
         .preferredColorScheme(isDark ? .dark : nil)
         .fullScreenCover(isPresented: $showingLedger) {
             NavigationStack {

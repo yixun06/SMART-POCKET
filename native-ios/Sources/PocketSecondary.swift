@@ -1226,6 +1226,8 @@ struct PocketSettingsScreen: View {
     var onRecurringRun: (() -> String)? = nil
     var onBackupSnapshot: (() -> Stage1Ledger?)? = nil
     var onBackupRestore: ((Stage1NativeBackup, Stage1Ledger) -> String?)? = nil
+    var personalMode = false
+    var onPersonalSignOut: (() -> Void)? = nil
 
     var profileName: String? = nil
     var onProfileSave: ((String) -> String?)? = nil
@@ -1261,7 +1263,7 @@ struct PocketSettingsScreen: View {
                         SecondaryIcon(name: "person.crop.circle.fill")
                         VStack(alignment: .leading, spacing: 4) {
                             Text(displayName).font(.headline)
-                            Text("Preview account").font(.caption).foregroundStyle(.secondary)
+                            Text(personalMode ? "Personal account" : "Preview account").font(.caption).foregroundStyle(.secondary)
                             Text(lazy ? "Lazy Mode" : "Detailed Mode").font(.caption2.weight(.semibold))
                                 .foregroundStyle(SecondaryPalette.indigo)
                         }
@@ -1309,6 +1311,16 @@ struct PocketSettingsScreen: View {
                         }
                     }.tint(SecondaryPalette.indigo).onChange(of: dark) { onDarkMode?(dark) }
                 }
+                if personalMode {
+                    section("Backup & Sync") {
+                        Text("Personal ledger stored on this device. Flutter cloud backup is read-only; cloud writes and replacement are not enabled.").font(.caption).foregroundStyle(.secondary)
+                        Divider()
+                        row("Export JSON Backup", "arrow.down.document", route: .backupExport)
+                    }
+                    section("Account actions") {
+                        Button("Sign out", role: .destructive) { onPersonalSignOut?() }
+                    }
+                } else {
                 section("Backup & Sync") {
                     row("Cloud Backup Now", "icloud.and.arrow.up", unavailable: true)
                     Divider()
@@ -1332,6 +1344,7 @@ struct PocketSettingsScreen: View {
                     row("Reset All Data", "trash", unavailable: true)
                     Divider()
                     row("Logout", "rectangle.portrait.and.arrow.right", unavailable: true)
+                }
                 }
             }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
         }
