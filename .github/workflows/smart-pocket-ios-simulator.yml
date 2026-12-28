@@ -112,6 +112,7 @@ jobs:
           echo 'Actual file URL and PDF renderer tests, plus synthetic cloud isolation and settings UI. System Files chooser remains a separate acceptance gate.' >> "$GITHUB_STEP_SUMMARY"
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -only-testing:SmartPocketPreviewUITests/NativeBackupDocumentTests -only-testing:SmartPocketPreviewUITests/MonthlyReportPDFTests -only-testing:SmartPocketPreviewUITests/PreviewUITests/testCloudFixtureOwnerIsolationAndRestore -only-testing:SmartPocketPreviewUITests/PreviewUITests/testLocalProfileNamePersistsAfterRelaunch -only-testing:SmartPocketPreviewUITests/PreviewUITests/testAccountFiltersAndAllocationGoals test
       - name: Focused unresolved core UI acceptance (four cases)
+        id: residual-ui
         if: contains(github.event.head_commit.message, '[residual-ui-preflight]')
         timeout-minutes: 40
         env:
@@ -123,6 +124,15 @@ jobs:
           xcrun simctl boot "$DEVICE"
           xcrun simctl bootstatus "$DEVICE" -b
           xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/smart-pocket-preview.xcresult" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 600 -only-testing:SmartPocketPreviewUITests/PreviewUITests/testAccountAndSettingsEditors -only-testing:SmartPocketPreviewUITests/PreviewUITests/testOriginalNavigationAndSaveExpense -only-testing:SmartPocketPreviewUITests/PreviewUITests/testRecurringPlanPostsExactlyOnceAfterRelaunch -only-testing:SmartPocketPreviewUITests/PreviewUITests/testShortcutCreationRelaunchAndLazyExpense test
+      - name: Upload focused core UI XCTest results
+        if: ${{ !cancelled() && (steps.residual-ui.outcome == 'success' || steps.residual-ui.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smart-pocket-residual-ui-xcresult
+          path: ${{ runner.temp }}/smart-pocket-preview.xcresult
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
       - name: Capture native screens and run core regression (Files gate follows)
         if: ${{ !contains(github.event.head_commit.message, '[category-preflight]') && !contains(github.event.head_commit.message, '[shortcut-preflight]') && !contains(github.event.head_commit.message, '[budget-preflight]') && !contains(github.event.head_commit.message, '[recurring-preflight]') && !contains(github.event.head_commit.message, '[backup-preflight]') && !contains(github.event.head_commit.message, '[flutter-import-preflight]') && !contains(github.event.head_commit.message, '[cloud-fixture-preflight]') && !contains(github.event.head_commit.message, '[report-preflight]') && !contains(github.event.head_commit.message, '[residual-ui-preflight]') && !contains(github.event.head_commit.message, '[final-features-preflight]') }}
         env:

@@ -325,16 +325,19 @@ final class PreviewUITests: XCTestCase {
         amount.tap(); amount.typeText("3.50")
         XCTAssertEqual(name.value as? String, "Recurring Coffee")
         XCTAssertEqual(amount.value as? String, "3.50")
-        dismissAccountEntryKeyboard(app)
+        dismissVisibleEditorKeyboard(app)
         let account = app.buttons["recurring.account"]
         for _ in 0..<4 where !account.isHittable { app.swipeUp() }
         XCTAssertTrue(account.waitForExistence(timeout: 15))
+        XCTAssertTrue(account.isHittable)
         account.tap()
         let cash = app.buttons["Cash"]
         XCTAssertTrue(cash.waitForExistence(timeout: 8))
         cash.tap()
         let category = app.buttons["recurring.category"]
+        for _ in 0..<4 where !category.isHittable { app.swipeUp() }
         XCTAssertTrue(category.waitForExistence(timeout: 8))
+        XCTAssertTrue(category.isHittable)
         category.tap()
         let food = app.buttons["Food"]
         XCTAssertTrue(food.waitForExistence(timeout: 8))
@@ -342,6 +345,7 @@ final class PreviewUITests: XCTestCase {
         let save = app.buttons["Save Recurring Plan"]
         for _ in 0..<4 where !save.isHittable { app.swipeUp() }
         XCTAssertTrue(save.waitForExistence(timeout: 10))
+        XCTAssertTrue(save.isHittable)
         XCTAssertTrue(save.isEnabled)
         save.tap()
         let edit = app.buttons["Edit Recurring Coffee"]
@@ -352,10 +356,11 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(run.isHittable)
         run.tap()
         let result = app.staticTexts["recurring.result"]
-        XCTAssertTrue(result.waitForExistence(timeout: 15))
-        XCTAssertTrue(result.label.contains("Posted: 1"))
+        let postedOne = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Posted: 1 · Failed: 0"), object: result)
+        XCTAssertEqual(XCTWaiter.wait(for: [postedOne], timeout: 15), .completed)
         run.tap()
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Posted: 0"), object: result)], timeout: 15), .completed)
+        let postedNone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Posted: 0 · Failed: 0"), object: result)
+        XCTAssertEqual(XCTWaiter.wait(for: [postedNone], timeout: 15), .completed)
         capture("42-recurring-deduplication")
         app.terminate(); app.launch()
         XCTAssertTrue(total.waitForExistence(timeout: 20))
@@ -519,7 +524,7 @@ final class PreviewUITests: XCTestCase {
         capture("37-shortcut-saved")
         app.navigationBars["Shortcuts"].buttons["Close"].tap()
         app.terminate(); app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        XCTAssertTrue(total.waitForExistence(timeout: 15))
         XCTAssertEqual(try minorBalance(total.label), before)
         let shortcut = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "shortcut.home.", "Coffee Habit")).firstMatch
         for _ in 0..<4 where !shortcut.isHittable { app.swipeUp() }
@@ -529,7 +534,7 @@ final class PreviewUITests: XCTestCase {
         capture("38-shortcut-review")
         let record = app.buttons["Record Expense"]
         XCTAssertTrue(record.waitForExistence(timeout: 5))
-        XCTAssertTrue(record.isEnabled)
+        XCTAssertTrue(record.isEnabled && record.isHittable)
         record.tap()
         // The visible updated balance, not a dismissal animation, is the acceptance criterion.
         XCTAssertTrue(total.waitForExistence(timeout: 45))
@@ -769,12 +774,18 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(saveTransaction.waitForExistence(timeout: 8))
         XCTAssertTrue(saveTransaction.isEnabled && saveTransaction.isHittable)
         saveTransaction.tap()
-        XCTAssertTrue(total.waitForExistence(timeout: 8))
-        XCTAssertNotEqual(total.label, startingBalance)
+        let balanceChanged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != %@", startingBalance), object: total)
+        XCTAssertEqual(XCTWaiter.wait(for: [balanceChanged], timeout: 15), .completed)
 
-        app.buttons["View All"].tap()
+        let viewAll = app.buttons["View All"]
+        for _ in 0..<4 where !viewAll.isHittable { app.swipeUp() }
+        XCTAssertTrue(viewAll.isHittable)
+        viewAll.tap()
         XCTAssertTrue(app.navigationBars["All Transactions"].waitForExistence(timeout: 6))
-        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", unique)).firstMatch
+        let combinedRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", unique)).firstMatch
+        let row = combinedRow.waitForExistence(timeout: 5)
+            ? combinedRow
+            : app.buttons.containing(.staticText, identifier: unique).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         capture("08-ledger")
         let day = app.buttons["Day"]
@@ -792,7 +803,8 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(total.waitForExistence(timeout: 5))
         app.tabBars.buttons["Add"].tap()
         XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Save Transaction"].isEnabled)
+        XCTAssertTrue(saveTransaction.waitForExistence(timeout: 5))
+        XCTAssertFalse(saveTransaction.isEnabled)
         capture("34-transaction-invalid")
         app.navigationBars["New Transaction"].buttons["Close"].tap()
         XCTAssertTrue(total.waitForExistence(timeout: 5))
@@ -951,7 +963,10 @@ final class PreviewUITests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         capture("31-account-keyboard")
-        app.toolbars.buttons["Done"].tap()
+        let done = app.toolbars.buttons["Done"]
+        let doneHittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: done)
+        XCTAssertEqual(XCTWaiter.wait(for: [doneHittable], timeout: 5), .completed)
+        done.tap()
         let keyboardClosed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
         XCTAssertEqual(XCTWaiter.wait(for: [keyboardClosed], timeout: 5), .completed, "Done must dismiss the Account Name keyboard")
         let saveAccount = app.buttons["Save Account"]
@@ -991,6 +1006,7 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Add Recurring Transaction"].waitForExistence(timeout: 5))
         capture("28-recurring")
         let saveRecurring = app.buttons["Save Recurring Plan"]
+        for _ in 0..<4 where !saveRecurring.exists { app.swipeUp() }
         XCTAssertTrue(saveRecurring.waitForExistence(timeout: 8))
         XCTAssertFalse(saveRecurring.isEnabled)
         app.navigationBars["Add Recurring Transaction"].buttons["Close"].tap()
