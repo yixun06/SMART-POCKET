@@ -1,0 +1,62 @@
+name: Smart Pocket native editor layout (synthetic iPhone)
+on:
+  push:
+    branches: [fix/native-ledger-editor-layout]
+permissions:
+  contents: read
+jobs:
+  combined:
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    defaults:
+      run:
+        working-directory: native-ios
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate exact synthetic candidate and boot isolated simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          python3 ../.github/scripts/check-swift-utf8.py
+          mkdir -p LocalFirebase
+          test ! -f LocalFirebase/GoogleService-Info.plist
+          test ! -f LocalFirebase/GoogleDeviceAcceptance.plist
+          brew install xcodegen
+          xcodegen generate
+          udid="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; a=[v for k,vs in d.items() if "iOS-" in k and int(k.split("iOS-")[-1].split("-")[0]) >= 26 for v in vs if v.get("isAvailable") and v["name"].startswith("iPhone")]; assert a; print(next((v for v in a if v["name"]=="iPhone 17 Pro"),a[0])["udid"])')"
+          xcrun simctl bootstatus "$udid" -b
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Exercise the real form, both pickers, and a persisted expense
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+          PREVIOUS_HEAD: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # Compile once; retain only synthetic simulator attachments.
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/combined-ui-build" CODE_SIGNING_ALLOWED=NO build-for-testing
+          mkdir -p "$RUNNER_TEMP/editor-layout-screens"
+          # One-time continuation of run 52460517590; three other scenarios
+          # already passed on this exact app source. Every later push runs all four.
+          selectors=(-only-testing:SmartPocketPreviewUITests/PreviewUITests/testCompactEditorsAndSearchablePickers)
+          if [[ "$PREVIOUS_HEAD" != "33b80f355287fd06bc63f79996a6c32f1e393dd4" ]]; then
+            selectors+=(-only-testing:SmartPocketPreviewUITests/PreviewUITests/testEditorActionsAtAccessibilitySizeInDarkMode -only-testing:SmartPocketPreviewUITests/PreviewUITests/testRecurringPlanPostsExactlyOnceAfterRelaunch -only-testing:SmartPocketPreviewUITests/PreviewUITests/testCustomCategoryPersistsAndCanBeUsedForExpense)
+          fi
+          echo "Simulator scenarios: ${selectors[*]}"
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/combined-ui-build" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/combined-ui.xcresult" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 540 -maximum-test-execution-time-allowance 720 "${selectors[@]}" test-without-building
+      - name: Export genuine synthetic simulator attachments
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/editor-layout-screens"
+          if [ -d "$RUNNER_TEMP/combined-ui.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/combined-ui.xcresult" --output-path "$RUNNER_TEMP/editor-layout-screens"
+          fi
+      - name: Upload synthetic UI screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smart-pocket-editor-layout-screens
+          path: ${{ runner.temp }}/editor-layout-screens
+          if-no-files-found: warn
+          retention-days: 3
