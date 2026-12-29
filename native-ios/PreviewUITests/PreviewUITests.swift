@@ -641,13 +641,32 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(provider.isHittable); capture("03-account-compact-provider")
         provider.tap()
         let bank = app.buttons["account.provider.option.Maybank"]
-        let list = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.tables.firstMatch
+        // The full-height Edit Account form behind the picker has its own list.
+        // Match the one that actually contains a visible provider option.
+        let header = app.navigationBars["Choose Provider"]
+        XCTAssertTrue(header.waitForExistence(timeout: 15))
+        let firstID = "account.provider.option.Affin Bank"
+        let firstRow = app.buttons[firstID]
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 15)); XCTAssertTrue(firstRow.isHittable)
+        let collection = app.collectionViews.containing(.button, identifier: firstID).firstMatch
+        let table = app.tables.containing(.button, identifier: firstID).firstMatch
+        let list = collection.exists ? collection : table
         XCTAssertTrue(list.waitForExistence(timeout: 15))
         let bounds = app.frame
-        XCTAssertLessThan(list.frame.height, bounds.height * 0.80, "Provider list must be bounded")
+        let limit = bounds.height * 0.80
+        // Independent visible geometry witnesses: full-screen sheets fail
+        // even if the provider list happens to be short.
+        XCTAssertLessThan(bounds.maxY - header.frame.minY, limit, "Provider must not cover the full editor")
+        XCTAssertLessThan(list.frame.height, limit, "Provider list must be bounded")
+        let initialHeaderY = header.frame.minY
         let initialY = list.frame.minY
+        let initialRowY = firstRow.frame.midY
+        capture("04-provider-initial-bounds")
         list.swipeUp()
+        XCTAssertEqual(header.frame.minY, initialHeaderY, accuracy: 12)
         XCTAssertEqual(list.frame.minY, initialY, accuracy: 12, "Scroll rows, not the underlying form")
+        XCTAssertTrue(!firstRow.exists || !firstRow.isHittable || firstRow.frame.midY < initialRowY - 14,
+                      "Scrolling must actually move the options inside the sheet")
         capture("04a-provider-bounded-scrolled")
         list.swipeDown()
         XCTAssertTrue(find.waitForExistence(timeout: 15)); find.tap(); find.typeText("Maybank")
