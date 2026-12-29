@@ -35,11 +35,17 @@ import 'data/services/recurring_service.dart';
 import 'data/services/shortcut_service.dart';
 import 'data/services/transaction_service.dart';
 
+import 'demo_gateway/app.dart';
 import 'firebase_options.dart';
 import 'routes/app_router.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // This branch is selected before any live Firebase initialization or scheduler.
+  if (const bool.fromEnvironment('SMART_POCKET_GATEWAY_DEMO')) {
+    runApp(const SmartPocketGatewayDemo());
+    return;
+  }
   var firebaseReady = false;
   try {
     await Firebase.initializeApp(
