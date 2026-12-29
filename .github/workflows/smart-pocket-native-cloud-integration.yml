@@ -1,0 +1,106 @@
+name: Smart Pocket shared cloud integration (synthetic only)
+on:
+  push:
+    branches: [feature/native-cloud-command-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gateway-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+      - name: Compile credential policy and run synthetic verified-email flow
+        run: |
+          set -euo pipefail
+          flutter pub get
+          npm install --prefix "$RUNNER_TEMP/firebase-emulator" firebase-tools@15.0.0
+          export PATH="$RUNNER_TEMP/firebase-emulator/node_modules/.bin:$PATH"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/sp-auth-config" CI=true
+          unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS FIREBASE_CONFIG GCLOUD_PROJECT GOOGLE_CLOUD_PROJECT
+          swiftc native-ios/Sources/NativeAccountCredentialStatus.swift verification/account-auth/native_policy.swift -o "$RUNNER_TEMP/native-auth-policy"
+          "$RUNNER_TEMP/native-auth-policy"
+          firebase emulators:exec --only auth,firestore --config verification/account-auth/firebase.json --project demo-smart-pocket-auth 'dart verification/account-auth/emulator.dart'
+      - name: Verify actual trusted callable contracts and independent client journals
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/firebase-emulator/node_modules/.bin:$PATH"
+          export GCLOUD_PROJECT=demo-smart-pocket GOOGLE_CLOUD_PROJECT=demo-smart-pocket CI=true
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/sp-gateway-config"
+          unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS FIREBASE_CONFIG
+          flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos lib/data/services/shared_gateway_client.dart lib/data/services/shared_gateway_firebase_bridge.dart lib/data/services/account_credentials.dart lib/data/services/auth_service.dart lib/application/controllers/authentication_controller.dart lib/presentation/views/settings/settings_page.dart
+          dart verification/gateway/account_choice_proof.dart
+          flutter test --dart-define=SMART_POCKET_GATEWAY_DEMO=true test/demo_gateway_workspace_test.dart
+          npm install --prefix verification/gateway/functions --ignore-scripts --no-audit --no-fund
+          export SP_CATEGORY_METADATA=1
+          firebase emulators:exec --project demo-smart-pocket --config verification/gateway/firebase.gateway-proof.json --only auth,firestore,functions 'python3 verification/gateway/rules_proof.py && python3 verification/gateway/flutter_workspace_e2e.py && python3 verification/gateway/callable_proof.py && python3 verification/gateway/client_integration.py'
+  actual-native-cloud-ui:
+    runs-on: macos-26-intel
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare isolated synthetic iPhone and Firebase SDK
+        run: |
+          set -euo pipefail
+          test ! -f native-ios/LocalFirebase/GoogleService-Info.plist
+          test ! -f native-ios/LocalFirebase/GoogleDeviceAcceptance.plist
+          brew install xcodegen
+          npm install --prefix "$RUNNER_TEMP/firebase-emulator" firebase-tools@15.0.0
+          npm install --prefix verification/gateway/functions --ignore-scripts --no-audit --no-fund
+          cd native-ios
+          xcodegen generate --spec project-firebase-gateway-demo.yml
+          udid="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; a=[v for k,vs in d.items() if "iOS-" in k and int(k.split("iOS-")[-1].split("-")[0]) >=26 for v in vs if v.get("isAvailable") and v["name"].startswith("iPhone")]; assert a; print(next((v for v in a if v["name"]=="iPhone 17 Pro"),a[0])["udid"])')"
+          echo "DEVICE=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+          xcodebuild -project SmartPocketGatewayDemo.xcodeproj -scheme SmartPocketGatewayDemo -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$RUNNER_TEMP/gateway-native-build" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build-for-testing
+      - name: Submit actual shared cloud UI create/edit/delete via Firebase SDK owner + callable emulator
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/firebase-emulator/node_modules/.bin:$PATH"
+          export GCLOUD_PROJECT=demo-smart-pocket GOOGLE_CLOUD_PROJECT=demo-smart-pocket CI=true
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/sp-mac-gateway"
+          unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS FIREBASE_CONFIG
+          export GATEWAY_ROOT="$PWD"
+          cat > "$RUNNER_TEMP/native-cloud-acceptance.sh" <<'SH'
+          set -euo pipefail
+          cd "$GATEWAY_ROOT/native-ios"
+          xcodebuild -project SmartPocketGatewayDemo.xcodeproj -scheme SmartPocketGatewayDemo -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/gateway-native-build" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/native-cloud.xcresult" -test-timeouts-enabled YES -default-test-execution-time-allowance 840 -maximum-test-execution-time-allowance 1000 -only-testing:SmartPocketGatewayUITests/GatewayDemoUITests/testActualSharedCloudCreateEditDelete test-without-building
+          SH
+          cd verification/gateway
+          firebase emulators:exec --project demo-smart-pocket --config firebase.gateway-proof.json --only auth,firestore,functions 'bash "$RUNNER_TEMP/native-cloud-acceptance.sh"'
+      - name: Export only synthetic simulator screenshots
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/native-cloud-screens"
+          if [ -d "$RUNNER_TEMP/native-cloud.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/native-cloud.xcresult" --output-path "$RUNNER_TEMP/native-cloud-screens"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: smart-pocket-native-cloud-synthetic-ui
+          path: ${{ runner.temp }}/native-cloud-screens
+          if-no-files-found: warn

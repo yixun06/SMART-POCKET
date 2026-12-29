@@ -34,6 +34,7 @@ import Foundation
         field.typeText(value)
         let expected=NSPredicate(format:"value == %@",value)
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:expected,object:field)],timeout:60),.completed)
+        let done=app.buttons["cloud.keyboard.done"];if done.exists && done.isHittable{done.tap()}
     }
     private func reviewedConfirm(_ app:XCUIApplication){
         let review=app.buttons["cloud.review"];XCTAssertTrue(review.waitForExistence(timeout:60));review.tap()

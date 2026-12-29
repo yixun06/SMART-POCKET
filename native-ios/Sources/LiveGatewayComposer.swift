@@ -88,6 +88,7 @@ struct GatewayComposerRequest:Identifiable {
     @State private var icon="";@State private var date=Date();@State private var start=Date();@State private var end=Date().addingTimeInterval(86400*365);@State private var interval="30";@State private var active=true
     @State private var lazy=false;@State private var pool="";@State private var busy=false;@State private var alert:String?
     @State private var confirmCancel=false
+    @FocusState private var keyboardFocus:Bool
     private var d:[String:Any]{request.row?.fields ?? [:]}
     private var old:SharedLedgerRecord?{request.row.flatMap(LiveGatewayRows.posting)}
     private var accounts:SharedAccountChoiceProjection{LiveGatewayRows.accounts(projection.slices[.accounts]?.rows ?? [])}
@@ -115,7 +116,7 @@ struct GatewayComposerRequest:Identifiable {
             amountAndRoutingFields
             noteAndScheduleFields
             reviewNotes
-        }.disabled(busy).navigationTitle(action.rawValue).toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancel"){confirmCancel=true}.disabled(busy)};ToolbarItem(placement:.confirmationAction){Button(lazy ? "Preview":"Review"){Task{await review()}}.disabled(busy).accessibilityIdentifier("cloud.review")}}
+        }.scrollDismissesKeyboard(.interactively).disabled(busy).navigationTitle(action.rawValue).toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancel"){confirmCancel=true}.disabled(busy)};ToolbarItem(placement:.confirmationAction){Button(lazy ? "Preview":"Review"){Task{await review()}}.disabled(busy).accessibilityIdentifier("cloud.review")};ToolbarItemGroup(placement:.keyboard){Spacer();Button("Done"){keyboardFocus=false}.accessibilityIdentifier("cloud.keyboard.done")}}
         .onAppear{load()}.alert("Discard changes?",isPresented:$confirmCancel){Button("Discard",role:.destructive){dismiss()};Button("Keep Editing",role:.cancel){}} message:{Text("No cloud change will be made.")}}
     }
     @ViewBuilder private var typeAndMetadataFields:some View {
@@ -130,7 +131,7 @@ struct GatewayComposerRequest:Identifiable {
             if action == .opening {TextField("Account name",text:$label);TextField("Provider",text:$provider);Picker("Account type",selection:$accountType){ForEach(["cash","bank","ewallet","investment"],id:\.self){Text($0).tag($0)}};Picker("Pool tag",selection:$tag){ForEach(["daily_use","savings","investment"],id:\.self){Text($0).tag($0)}};Toggle("Liquid",isOn:$liquid).disabled(accountType == "investment")}
     }
     @ViewBuilder private var amountAndRoutingFields:some View {
-            if [.addTransaction,.editTransaction,.opening,.adjustment,.valuation,.budget,.shortcut,.recurring].contains(action){TextField(action == .adjustment || action == .valuation ? "New total balance (MYR)":"Amount (MYR)",text:$amount).keyboardType(.decimalPad).accessibilityIdentifier("cloud.amount").disabled(action == .editTransaction && oldSplit)}
+            if [.addTransaction,.editTransaction,.opening,.adjustment,.valuation,.budget,.shortcut,.recurring].contains(action){TextField(action == .adjustment || action == .valuation ? "New total balance (MYR)":"Amount (MYR)",text:$amount).keyboardType(.decimalPad).focused($keyboardFocus).accessibilityIdentifier("cloud.amount").disabled(action == .editTransaction && oldSplit)}
             if [.shortcut,.recurring].contains(action){TextField("Name",text:$label)}
             if action == .addTransaction && kind != "transfer" {Toggle("Lazy allocation",isOn:$lazy);if lazy{Picker("Pool",selection:$pool){Text("Default").tag("");Text("Daily use").tag("daily_use");Text("Savings").tag("savings")}}}
             if [.addTransaction,.editTransaction,.recurring].contains(action) && !lazy {
@@ -140,7 +141,7 @@ struct GatewayComposerRequest:Identifiable {
             if [.addTransaction,.editTransaction,.shortcut,.recurring].contains(action) && kind != "transfer" {Picker("Category",selection:$category){Text("Choose").tag("");ForEach(categoryRows,id:\.key){row in Text(row.fields["name"] as? String ?? row.key.documentID).tag(row.key.documentID)}}.accessibilityIdentifier("cloud.category")}
     }
     @ViewBuilder private var noteAndScheduleFields:some View {
-            if [.addTransaction,.editTransaction,.opening,.adjustment,.valuation,.recurring].contains(action){TextField("Note",text:$note).accessibilityIdentifier("cloud.note")}
+            if [.addTransaction,.editTransaction,.opening,.adjustment,.valuation,.recurring].contains(action){TextField("Note",text:$note).focused($keyboardFocus).accessibilityIdentifier("cloud.note")}
             if [.addTransaction,.editTransaction].contains(action){DatePicker("Date",selection:$date);if oldSplit{Text("Existing split is preserved; amount/account cannot be changed here.").font(.caption)}}
             if action == .budget{DatePicker("Budget month",selection:$date,displayedComponents:.date).disabled(request.row != nil)}
             if action == .recurring{DatePicker("Start",selection:$start,displayedComponents:.date);DatePicker("End",selection:$end,displayedComponents:.date);TextField("Interval (days)",text:$interval).keyboardType(.numberPad);Toggle("Active",isOn:$active);Text("Malaysia business day. Native does not auto-run occurrences.").font(.caption)}
