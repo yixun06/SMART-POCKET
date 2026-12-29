@@ -210,6 +210,7 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
          const patch={updated_at:FieldValue.serverTimestamp()};
          for(const field of fields)patch[field]=r.target;
          if(collection==="transactions"&&isID(d.command_revision))patch.command_revision=r.operation;
+         if(collection==="shortcuts"&&isID(d.mutation_revision))patch.mutation_revision=r.operation;
          tx.update(doc.ref,patch);
        }
        tx.update(source.ref,{archived:true,updated_at:FieldValue.serverTimestamp()});
@@ -282,5 +283,74 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
      }
      writeReceipt(tx,receipt,uid,"balance-v1",digest,change!==0?1:0);
      return {replay:false,affected:change!==0?1:0};
+   });
+ });
+ function metadataExisting(snap,uid,expected) {
+   if(expected===null){if(snap.exists)fail("failed-precondition","recordExists");return;}
+   const d=snap.data();
+   if(!d||d.user_id!==uid||d.mutation_revision!==expected)fail("failed-precondition","staleMetadata");
+ }
+ // Budget is independent of the ledger: strictly month/amount only, no account
+ // or transaction writes. Existing legacy records without reviewed revisions
+ // cannot be overwritten; the rollout must establish a baseline.
+ exports.submitBudgetCommand=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+   const {database,uid,root,r}=gateCommand(request,["owner","operation","month","action","expected","amount"]);
+   if(typeof r.month!=="string"||!/^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/.test(r.month)||
+     !["upsert","delete"].includes(r.action)||!(r.expected===null||isID(r.expected))||
+     (r.action==="delete"?(r.amount!==null||r.expected===null):!minorNonnegative(r.amount)))fail();
+   const digest=digestFor("budget-v1",[uid,r.operation,r.month,r.action,r.expected,r.amount]);
+   const receipt=root.collection("ledger_command_receipts").doc(r.operation), ref=root.collection("budgets").doc(r.month);
+   return database.runTransaction(async tx=>{
+     const replay=await checkedReceipt(tx,receipt,uid,"budget-v1",digest);if(replay)return replay;
+     const old=await tx.get(ref);metadataExisting(old,uid,r.expected);
+     if(r.action==="delete")tx.delete(ref);
+     else{
+       const payload={_id:r.month,user_id:uid,month:r.month,amount:r.amount/100,
+         mutation_revision:r.operation,updated_at:FieldValue.serverTimestamp()};
+       if(!old.exists){payload.created_at=FieldValue.serverTimestamp();tx.create(ref,payload);}
+       else tx.update(ref,payload);
+     }
+     writeReceipt(tx,receipt,uid,"budget-v1",digest,1);return {replay:false,affected:1};
+   });
+ });
+ // Shortcuts describe a future action, they never post it. Validate references
+ // on the server, preserve current Flutter field names, and do not accept generic
+ // map patches or arbitrary balance/amount changes on ledger records.
+ const shortcutKeys=["label","category","amount","type","useDefault","defaultAccount","poolTag","detailedAccount","reconfirm","icon"];
+ function shortcutPayload(x) {
+   return exact(x,shortcutKeys)&&smallText(x.label,120)&&x.label.trim().length>0&&isID(x.category)&&
+     minorNonnegative(x.amount)&&x.amount>0&&["expense","income"].includes(x.type)&&
+     typeof x.useDefault==="boolean"&&typeof x.reconfirm==="boolean"&&
+     (x.defaultAccount===null||isID(x.defaultAccount))&&(x.detailedAccount===null||isID(x.detailedAccount))&&
+     (x.poolTag===null||smallText(x.poolTag,80))&&(x.icon===null||smallText(x.icon,80));
+ }
+ exports.submitShortcutCommand=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+   const {database,uid,root,r}=gateCommand(request,["owner","operation","shortcut","action","expected","desired"]);
+   if(!isID(r.shortcut)||!["upsert","delete"].includes(r.action)||!(r.expected===null||isID(r.expected))||
+      (r.action==="delete"?(r.desired!==null||r.expected===null):!shortcutPayload(r.desired)))fail();
+   const x=r.desired,digest=digestFor("shortcut-v1",[uid,r.operation,r.shortcut,r.action,r.expected,
+     x?shortcutKeys.map(k=>x[k]):null]);
+   const receipt=root.collection("ledger_command_receipts").doc(r.operation), ref=root.collection("shortcuts").doc(r.shortcut);
+   return database.runTransaction(async tx=>{
+     const replay=await checkedReceipt(tx,receipt,uid,"shortcut-v1",digest);if(replay)return replay;
+     const old=await tx.get(ref);metadataExisting(old,uid,r.expected);
+     if(r.action==="delete")tx.delete(ref);
+     else{
+       const cat=ownRecord(await tx.get(root.collection("categories").doc(x.category)),uid,x.type);
+       if(cat.archived===true)fail("failed-precondition","targetArchived");
+       for(const id of new Set([x.defaultAccount,x.detailedAccount].filter(Boolean))){
+         const a=(await tx.get(root.collection("accounts").doc(id))).data();
+         if(!a||a.user_id!==uid||a.archived===true||a.type==="investment"||a.kind==="investment")
+           fail("failed-precondition","shortcutAccountMismatch");
+       }
+       const body={_id:r.shortcut,user_id:uid,label:x.label.trim(),category_id:x.category,amount:x.amount/100,
+         type:x.type,use_default_account:x.useDefault,default_account_id:x.defaultAccount,
+         default_pool_tag:x.poolTag,detailed_default_account_id:x.detailedAccount,
+         require_detailed_reconfirm:x.reconfirm,icon:x.icon,mutation_revision:r.operation,
+         updated_at:FieldValue.serverTimestamp()};
+       if(!old.exists){body.created_at=FieldValue.serverTimestamp();tx.create(ref,body);}
+       else tx.update(ref,body);
+     }
+     writeReceipt(tx,receipt,uid,"shortcut-v1",digest,1);return {replay:false,affected:1};
    });
  });

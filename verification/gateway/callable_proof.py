@@ -162,4 +162,49 @@ def main():
     assert patch(receipts+"adjust1",f(digest="f"*64),token)==403
     assert get(trace("adjust1"),other)[0]==403
     print("PASS: category archive/reassign/deleteUnused, bounded no-write rejection, opening/adjustment/valuation traces, stale/foreign/direct bypass, receipt collision and unknown fields")
+    # Independent budget and shortcut settings only, never post ledger effects.
+    def budget(op,month,action,amount=None,expected=None,who=token,expect=True):
+        return invoke("submitBudgetCommand",{"owner":uid,"operation":op,"month":month,"action":action,"expected":expected,"amount":amount},who,expect)
+    def shortcutcmd(op,shortcut,action,desired=None,expected=None,who=token,expect=True):
+        return invoke("submitShortcutCommand",{"owner":uid,"operation":op,"shortcut":shortcut,"action":action,"expected":expected,"desired":desired},who,expect)
+    def shortcutdata(**patch):
+        return {"label":"Lunch","category":"otherfood","amount":1200,"type":"expense","useDefault":True,
+            "defaultAccount":"new_bank","poolTag":None,"detailedAccount":"new_bank","reconfirm":False,"icon":None,**patch}
+    balance_before=[balance(x) for x in [cash,bank,unrelated,newacc,inv]]
+    ledger_before=get(root+"/transactions")[1].get("documents",[])
+    # Collection REST listing default first page can change ordering; assert
+    # exact protected source transaction and valuation trace remain unchanged.
+    split_before=get(splitrow)[1]["fields"]
+    trace_before=get(trace("valuation1"))[1]["fields"]
+    month=root+"/budgets/2027-01"
+    budget("bad-month","2027-13","upsert",1000,expect=False)
+    budget("bad-amount","2027-01","upsert",-1,expect=False)
+    budget("foreign-budget","2027-01","upsert",1000,who=other,expect=False)
+    assert not budget("budget1","2027-01","upsert",35000)["replay"]
+    assert budget("budget1","2027-01","upsert",35000)["replay"]
+    assert request(8080,"PATCH","/v1/"+month+"?updateMask.fieldPaths=future_field",{"fields":f(future_field="preserve")},admin)[0]==200
+    assert not budget("budget2","2027-01","upsert",36000,"budget1")["replay"]
+    budget("staleBudget","2027-01","upsert",90,"budget1",expect=False)
+    assert get(month)[1]["fields"]["future_field"]["stringValue"]=="preserve"
+    assert not budget("budget3","2027-01","delete",expected="budget2")["replay"]
+    assert get(month)[0]==404 and budget("budget3","2027-01","delete",expected="budget2")["replay"]
+    target=root+"/shortcuts/new_shortcut"
+    shortcutcmd("archiveShortcut","new_shortcut","upsert",shortcutdata(category="food"),expect=False)
+    shortcutcmd("badShortcutAmount","new_shortcut","upsert",shortcutdata(amount=0),expect=False)
+    shortcutcmd("badShortcutAccount","new_shortcut","upsert",shortcutdata(defaultAccount="unknown"),expect=False)
+    shortcutcmd("badShortcutType","new_shortcut","upsert",shortcutdata(type="income"),expect=False)
+    shortcutcmd("foreignShortcut","new_shortcut","upsert",shortcutdata(),who=other,expect=False)
+    assert not shortcutcmd("shortcut1","new_shortcut","upsert",shortcutdata())["replay"]
+    assert shortcutcmd("shortcut1","new_shortcut","upsert",shortcutdata())["replay"]
+    assert request(8080,"PATCH","/v1/"+target+"?updateMask.fieldPaths=future_field",{"fields":f(future_field="preserve")},admin)[0]==200
+    assert not shortcutcmd("shortcut2","new_shortcut","upsert",shortcutdata(amount=1500),"shortcut1")["replay"]
+    shortcutcmd("staleShortcut","new_shortcut","upsert",shortcutdata(),"shortcut1",expect=False)
+    assert get(target)[1]["fields"]["future_field"]["stringValue"]=="preserve"
+    assert not shortcutcmd("shortcut3","new_shortcut","delete",expected="shortcut2")["replay"]
+    assert get(target)[0]==404 and shortcutcmd("shortcut3","new_shortcut","delete",expected="shortcut2")["replay"]
+    assert [balance(x) for x in [cash,bank,unrelated,newacc,inv]]==balance_before
+    assert get(splitrow)[1]["fields"]==split_before and get(trace("valuation1"))[1]["fields"]==trace_before
+    assert get(root+"/transactions")[1].get("documents",[])==ledger_before
+    assert get(receipts+"shortcut3",other)[0]==403
+    print("PASS: independent budget and shortcut metadata commands validate references and revisions; zero ledger/balance effects")
 if __name__=="__main__":main()

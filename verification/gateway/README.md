@@ -70,5 +70,4 @@ decision and separate user approval.
   patch. Receipts are immutable and atomic with the effects. Account and transaction
   unknown attributes remain intact. Legacy missing revisions fail closed for
   correction until an explicit migration baseline is agreed.
-- Budget, shortcut CRUD, recurring, full account/profile metadata and maintenance
-  restore still need dedicated command contracts and coordinated client rollout.
+- Budget and Shortcut have separate metadata-only commands with exact fields, amount/type/category/owner and expected mutation revision checks. No ledger effects. Recurring, full account/profile metadata and maintenance restore still need dedicated command contracts and coordinated client rollout.
