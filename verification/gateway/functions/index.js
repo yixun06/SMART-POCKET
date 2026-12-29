@@ -696,8 +696,8 @@ exports.submitAccountLifecycle=onCall({region:"us-central1",maxInstances:1,minIn
 const {collections:backupCollections,makeManifest,validateManifest}=require("./backup_manifest");
 function encodeBackupValue(x,depth=0){
   if(depth>40)fail("failed-precondition","unsupportedBackupField");
-  if(x instanceof Timestamp)return {__ts:Math.trunc(x.toMillis())};
-  if(x instanceof Date)return {__ts:x.getTime()};
+  if(x instanceof Timestamp)return {__ts:x.seconds*1000+Math.floor(x.nanoseconds/1000000),__ns:x.nanoseconds};
+  if(x instanceof Date)return {__ts:x.getTime(),__ns:(x.getTime()%1000+1000)%1000*1000000};
   if(x===null||typeof x==="boolean"||typeof x==="string"||(typeof x==="number"&&Number.isFinite(x)))return x;
   if(Array.isArray(x))return x.map(v=>encodeBackupValue(v,depth+1));
   // Preserve arbitrary JSON-like unknown fields, but never silently serialize

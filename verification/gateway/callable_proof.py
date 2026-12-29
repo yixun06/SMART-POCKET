@@ -452,13 +452,17 @@ def main():
     cdata={"_id":"food","user_id":restore_owner,"name":"Synthetic Food","type":"expense"}
     adata={"_id":"cash","user_id":restore_owner,"name":"Cash","type":"cash","kind":"standard","tag":"daily_use","balance":90,"balance_revision":"receipt1"}
     tdata={"_id":"tx","user_id":restore_owner,"account_id":"cash","category_id":"food","type":"expense",
-        "amount":10,"note":"synthetic","command_revision":"receipt1","datetime":{"__ts":1000}}
-    rdata={"version":1,"owner":restore_owner,"digest":"a"*64,"transaction_id":"tx"}
+        "amount":10,"note":"synthetic","command_revision":"receipt1","datetime":{"__ts":1000,"__ns":123000}}
+    rdata={"version":1,"owner":restore_owner,"digest":"a"*64,"transaction_id":"tx","created_at":{"__ts":1000,"__ns":123000}}
     profiledata={"_id":"main","user_id":restore_owner,"total_asset":90}
     put("categories/food",f(**cdata),broot);put("accounts/cash",f(**adata),broot)
     tf={k:v for k,v in tdata.items() if k!="datetime"}
-    tf=f(**tf);tf["datetime"]={"timestampValue":"1970-01-01T00:00:01Z"}
-    put("transactions/tx",tf,broot);put("ledger_command_receipts/receipt1",f(**rdata),broot)
+    tf=f(**tf);tf["datetime"]={"timestampValue":"1970-01-01T00:00:01.000123Z"}
+    put("transactions/tx",tf,broot)
+    rfields=f(**{k:v for k,v in rdata.items() if k!="created_at"})
+    rfields["created_at"]={"timestampValue":"1970-01-01T00:00:01.000123Z"}
+    put("ledger_command_receipts/receipt1",rfields,broot)
+    retained_receipt=read("ledger_command_receipts/receipt1",bkey,broot)[1]["fields"]
     put("asset_profiles/main",f(**profiledata),broot)
     import base64,copy
     png=bytes([137,80,78,71,13,10,26,10])+b"synthetic image fixture content for digest test"
@@ -508,6 +512,8 @@ def main():
     review=dryrun(fix_hash(altered));assert review["status"]=="Review" and "missingLiveImmutableReceipt" in review["issues"]
     altered=copy.deepcopy(manifest);altered["collections"]["ledger_command_receipts"][0]["data"]["digest"]="c"*64
     conflict=dryrun(fix_hash(altered),expect=False);assert conflict["message"]=="immutableReceiptConflict"
+    altered=copy.deepcopy(manifest);altered["collections"]["ledger_command_receipts"][0]["data"]["created_at"]["__ns"]=124000
+    assert dryrun(fix_hash(altered),expect=False)["message"]=="immutableReceiptConflict"
     altered=copy.deepcopy(manifest);altered["icon_assets"]=[];altered["counts"]["native_icon_assets"]=0
     assert "missingLiveIconReference" in dryrun(fix_hash(altered))["issues"]
     altered=copy.deepcopy(manifest);altered["icon_assets"][0]["ref"]="users/other/native_icon_assets/"+iconid
@@ -516,7 +522,7 @@ def main():
          "collections":{k:v for k,v in docs.items() if k!="ledger_command_receipts"}}
     assert "legacyV2MissingReceiptsAndSnapshot" in dryrun(old)["issues"]
     assert cash_minor("accounts/cash",bkey,broot)==9000
-    assert read("ledger_command_receipts/receipt1",bkey,broot)[1]["fields"]==f(**rdata)
+    assert read("ledger_command_receipts/receipt1",bkey,broot)[1]["fields"]==retained_receipt
     assert read("transactions/tx",bkey,broot)[1]["fields"]["amount"]["integerValue"]=="10"
     assert read("native_icon_assets/"+iconid,bkey,broot)[1]["fields"]["digest"]["stringValue"]==icondigest
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
