@@ -36,6 +36,14 @@ void main(List<String> args) {
           ? null
           : posting(Map<String, dynamic>.from(s['desired'])),
     );
+    final hex = r
+        .canonicalBytes()
+        .map((n) => n.toRadixString(16).padLeft(2, '0'))
+        .join();
+    if (s['operation'] == 'op1' && s['error'] == null)
+      check(hex == fixture['firstCanonicalHex']);
+    if (s['operation'] == 'unicode')
+      check(hex == fixture['unicodeCanonicalHex']);
     final old = Map.of(balances);
     try {
       final p = planSharedLedger(
@@ -66,7 +74,7 @@ void main(List<String> args) {
   }
   check(
     !rows.containsKey('txn') &&
-        balances['cash'] == 8000 &&
+        balances['cash'] == 8100 &&
         balances['bank'] == 2500,
   );
   print('PASS: ${fixture['steps'].length} shared synthetic command steps');

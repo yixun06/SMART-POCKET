@@ -18,4 +18,8 @@ This isolated candidate implements the same deterministic planner in Dart and Sw
 
 ## Verified locally
 
-Both pure planners run the same 13 synthetic vectors. The separate loopback-only Firestore REST integration exercises atomic receipt mechanics, not the production Swift/Dart adapter; real SDK adapters and full recurring/restore integration remain gated and unshipped.
+Both pure planners run the same 14 synthetic vectors. The separate loopback-only Firestore REST integration exercises atomic receipt mechanics, not the production Swift/Dart adapter; real SDK adapters and full recurring/restore integration remain gated and unshipped.
+
+## SDK adapter candidate
+
+Both SDK adapters are restricted to the demo-smart-pocket project and fixed non-TLS loopback Firestore host. They read receipt, transaction, category and account documents from the same SDK transaction, compute minor-unit changes, preserve unrelated fields, and write operation receipt with the transaction and all changed balances. Production options are not accepted. On iOS, the adapter is compiled only into the dedicated emulator test build; on Flutter, no production screen calls it. Both use the same length-prefixed UTF-8 canonical command encoding, hashed as SHA-256 without duplicating financial text in the receipt; shared golden cases verify the bytes including Unicode. Production adoption still requires reviewed rule restrictions on the receipt path, faithful legacy revision migration, every writer moved to this command protocol (including recurrence, adjustment and restore), and release authorization. The browser and Apple SDK E2E jobs are separate from pure planner checks and must pass before any new write route can be proposed.

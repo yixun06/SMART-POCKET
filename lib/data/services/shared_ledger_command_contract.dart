@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 // Pure command contract, no Firestore SDK or live mutations.
 // Read account, live transaction and immutable receipt inside the same
 // runTransaction; if planning succeeds, commit all updates and receipt together.
@@ -175,4 +177,56 @@ SharedLedgerPlan planSharedLedger(
     updates,
     r.desired == null ? null : SharedLedgerRecord(r.operation, r.desired!),
   );
+}
+
+extension SharedLedgerCanonical on SharedLedgerCommand {
+  List<int> canonicalBytes() {
+    final output = <int>[];
+    void field(String? text) {
+      if (text == null) {
+        output.addAll(ascii.encode('-1:'));
+        return;
+      }
+      final bytes = utf8.encode(text);
+      output.addAll(ascii.encode('${bytes.length}:'));
+      output.addAll(bytes);
+    }
+
+    void posting(SharedLedgerPosting? p) {
+      if (p == null) {
+        field(null);
+        return;
+      }
+      field(p.kind);
+      field(p.amount.toString());
+      field(p.account);
+      field(p.target);
+      field(p.category);
+      field(p.eventMillis.toString());
+      field(p.note);
+      field(p.allocations.length.toString());
+      final keys = p.allocations.keys.toList()
+        ..sort((a, b) {
+          final x = utf8.encode(a), y = utf8.encode(b);
+          for (var i = 0; i < x.length && i < y.length; i++) {
+            final n = x[i] - y[i];
+            if (n != 0) return n;
+          }
+          return x.length - y.length;
+        });
+      for (final k in keys) {
+        field(k);
+        field(p.allocations[k].toString());
+      }
+    }
+
+    field('v1');
+    field(owner);
+    field(operation);
+    field(transaction);
+    field(expected?.revision);
+    posting(expected?.posting);
+    posting(desired);
+    return output;
+  }
 }

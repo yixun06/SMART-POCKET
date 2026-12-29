@@ -73,3 +73,28 @@ enum SharedLedgerCommandPlanner {
         return .init(replay:false,balances:updates,next:next)
     }
 }
+
+extension SharedLedgerCommand {
+    // Deterministic length-prefixed UTF-8 fields; nil and empty are distinct.
+    // Keep allocation keys sorted by raw UTF-8 bytes (not locale or UTF16).
+    func canonicalBytes() -> Data {
+        var output = Data()
+        func field(_ value: String?) {
+            guard let value else { output.append(Data("-1:".utf8)); return }
+            let bytes = Data(value.utf8)
+            output.append(Data("\(bytes.count):".utf8)); output.append(bytes)
+        }
+        func posting(_ value: SharedLedgerPosting?) {
+            guard let value else { field(nil); return }
+            field(value.kind); field(String(value.amount)); field(value.account); field(value.target)
+            field(value.category); field(String(value.eventMillis)); field(value.note)
+            field(String(value.allocations.count))
+            for key in value.allocations.keys.sorted(by: { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }) {
+                field(key); field(String(value.allocations[key]!))
+            }
+        }
+        field("v1"); field(owner); field(operation); field(transaction)
+        field(expected?.revision); posting(expected?.posting); posting(desired)
+        return output
+    }
+}

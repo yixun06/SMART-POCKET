@@ -6,6 +6,56 @@ import XCTest
 final class FirebaseEmulatorPreflightTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
+    #if SMART_POCKET_SHARED_COMMAND_EMULATOR
+    @MainActor
+    func testSharedCommandSDKAtomicReceipt() async throws {
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.yixun.smartpocket.firebaseemulatorhost")
+        XCTAssertNil(Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist"))
+        let a = try await createUser("command")
+        let prefix = "\(documents)/users/\(a.uid)"
+        _ = try await request(prefix + "/accounts/default_cash", stage:"seed fixture cash", method:"PATCH", token:a.token, body:["fields":["user_id":["stringValue":a.uid],"type":["stringValue":"cash"],"balance":["doubleValue":100.0]]])
+        _ = try await request(prefix + "/categories/food", stage:"seed fixture category", method:"PATCH", token:a.token, body:["fields":["user_id":["stringValue":a.uid],"type":["stringValue":"expense"]]])
+        let source = try FirebaseFlutterBackupSource.openEmulator()
+        defer { try? source.signOut() }
+        _ = try await signIn(a, label:"command fixture", using:source)
+        let original = SharedLedgerPosting(kind:"expense", amount:1250, account:"default_cash", target:nil, category:"food", eventMillis:1000, note:"fixture", allocations:[:])
+        let create = SharedLedgerCommand(owner:a.uid, operation:"create1", transaction:"fixture_tx", expected:nil, desired:original)
+        async let first = source.executeSharedCommand(create)
+        async let second = source.executeSharedCommand(create)
+        let outcomes = try await [first,second]
+        XCTAssertEqual(outcomes.filter{$0}.count,1)
+        let rowURL = prefix + "/transactions/fixture_tx"
+        _ = try await request(rowURL+"?updateMask.fieldPaths=future_field",stage:"external unknown legacy field",method:"PATCH",token:a.token,body:["fields":["future_field":["stringValue":"preserve"]]])
+        let revised = SharedLedgerPosting(kind:"expense",amount:1500,account:"default_cash",target:nil,category:"food",eventMillis:1000,note:"revised",allocations:[:])
+        let expected = SharedLedgerRecord(revision:"create1",posting:original)
+        let edit = SharedLedgerCommand(owner:a.uid, operation:"edit1", transaction:"fixture_tx", expected:expected, desired:revised)
+        let editResult = try await source.executeSharedCommand(edit)
+        XCTAssertFalse(editResult)
+        do {
+            _ = try await source.executeSharedCommand(.init(owner:a.uid,operation:"stale1",transaction:"fixture_tx",expected:expected,desired:original))
+            XCTFail("Stale edit must fail")
+        } catch {}
+        let row = try await request(rowURL,stage:"read preserved unknown field",token:a.token)
+        let raw = try XCTUnwrap(row["fields"] as? [String:Any])
+        XCTAssertEqual((raw["future_field"] as? [String:Any])?["stringValue"] as? String,"preserve")
+        let delete = SharedLedgerCommand(owner:a.uid,operation:"delete1",transaction:"fixture_tx",expected:.init(revision:"edit1",posting:revised),desired:nil)
+        let deleteResult = try await source.executeSharedCommand(delete)
+        XCTAssertFalse(deleteResult)
+        let replay = try await source.executeSharedCommand(create)
+        XCTAssertTrue(replay)
+        _ = try await request(rowURL,stage:"deleted transaction not resurrected",token:a.token,status:404)
+        let cash = try await request(prefix + "/accounts/default_cash",stage:"balance restored",token:a.token)
+        let cashFields = try XCTUnwrap(cash["fields"] as? [String:Any])
+        let value = try XCTUnwrap(cashFields["balance"] as? [String:Any])
+        XCTAssertEqual((value["doubleValue"] as? NSNumber)?.doubleValue ?? Double(value["integerValue"] as? String ?? ""),100)
+        let receipt = try await request(prefix + "/ledger_command_receipts/create1",stage:"receipt",token:a.token)
+        let receiptFields = try XCTUnwrap(receipt["fields"] as? [String:Any])
+        XCTAssertNil(receiptFields["note"])
+        try source.signOut()
+        do { _ = try await source.executeSharedCommand(create); XCTFail("Signed out write permitted") } catch {}
+    }
+
+    #endif
     @MainActor
     func testLatestBackupOwnerRulesAndLocalRestore() async throws {
         XCTAssertEqual(Bundle.main.bundleIdentifier, "com.yixun.smartpocket.firebaseemulatorhost")
