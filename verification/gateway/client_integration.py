@@ -19,7 +19,7 @@ def main():
         with os.fdopen(fd,"w") as out:json.dump({"uid":uid,"token":token,"other":other},out)
         proof=Path(tmp)/"swift-proof"
         subprocess.run(["swiftc",str(cwd/"native-ios/Sources/SharedLedgerCommandContract.swift"),
-            str(cwd/"native-ios/Sources/SharedGatewayClient.swift"),str(cwd/"verification/gateway/client_proof.swift"),
+            str(cwd/"native-ios/Sources/SharedGatewayClient.swift"),str(cwd/"native-ios/Sources/SharedAccountChoicePolicy.swift"),str(cwd/"verification/gateway/client_proof.swift"),
             "-o",str(proof)],cwd=cwd,check=True)
         subprocess.run(["dart","run","verification/gateway/client_proof.dart",str(path),"create"],cwd=cwd,check=True)
         subprocess.run([str(proof),str(path)],cwd=cwd,check=True)

@@ -35,6 +35,8 @@ jobs:
           unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS
           # Verify the Dart Firebase SDK bridge compiles, without running it on production.
           dart analyze lib/data/services/shared_gateway_firebase_bridge.dart
+          dart verification/gateway/account_choice_proof.dart
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib/core/utils/account_choice_scope.dart lib/application/controllers/transaction_controller.dart lib/data/services/account_service.dart lib/presentation/views/transaction/add_transaction_page.dart lib/presentation/views/shortcut/shortcut_page.dart lib/presentation/views/recurring/recurring_page.dart
           cd verification/gateway
           npm install --prefix functions --ignore-scripts --no-audit --no-fund
           firebase emulators:exec --project demo-smart-pocket --config firebase.gateway-proof.json --only auth,firestore,functions 'python3 client_integration.py'
