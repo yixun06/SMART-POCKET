@@ -1,0 +1,59 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function ownsUserDoc(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+    // native_icon_assets is a separate image-only store:
+    // users/{uid}/native_icon_assets/{sha256(stable entity key)}
+    // version: 1, kind: account or category, format: png,
+    // digest: sha256 hex, png: binary thumbnail (max 64 KiB), updated_at: timestamp.
+    // This collection never contains account names, balances or transactions.
+    function validNativeIcon(assetId, data) {
+      return assetId.matches('^[a-f0-9]{64}$') &&
+        data.keys().hasAll(['version', 'kind', 'format', 'digest', 'png', 'updated_at']) &&
+        data.keys().hasOnly(['version', 'kind', 'format', 'digest', 'png', 'updated_at']) &&
+        data.version is int && data.version == 1 &&
+        data.kind in ['account', 'category'] &&
+        data.format == 'png' &&
+        data.digest is string && data.digest.matches('^[a-f0-9]{64}$') &&
+        data.png is bytes && data.png.size() >= 45 && data.png.size() <= 65536 &&
+        data.updated_at is timestamp && data.updated_at <= request.time;
+    }
+
+
+    // PROOF ONLY: never deploy this during the legacy writer period.
+    // Trusted command gateway writes using server service identity, not client tokens.
+    match /users/{userId} {
+      allow get: if ownsUserDoc(userId);
+      allow create, update, delete, list: if false;
+      match /native_icon_assets/{assetId} {
+        // Only exact document reads are required. No listing, arbitrary
+        // child collections, or delete operation in the current UI.
+        allow get: if ownsUserDoc(userId);
+        allow create: if ownsUserDoc(userId) && validNativeIcon(assetId, request.resource.data);
+        allow update: if ownsUserDoc(userId) && validNativeIcon(assetId, request.resource.data) &&
+          request.resource.data.kind == resource.data.kind &&
+          request.resource.data.version == resource.data.version;
+      }
+
+
+      match /ledger_command_receipts/{operationId} {
+        allow get: if ownsUserDoc(userId);
+        allow list, create, update, delete: if false;
+      }
+
+      match /{collection}/{docId} {
+        allow read: if ownsUserDoc(userId) && collection in [
+          'accounts', 'transactions', 'categories', 'budgets', 'shortcuts',
+          'asset_profiles', 'investment_pnl_logs', 'recurring', 'recurring_plans',
+          'recurring_executions', 'system_notifications', 'backups'
+        ];
+        // No direct client balance changes, legacy pending writes, edits, restore,
+        // operation receipts, or arbitrary additional collection writes.
+        allow write: if false;
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

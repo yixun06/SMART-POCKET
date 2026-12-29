@@ -1,0 +1,13 @@
+"use strict";
+const assert=require("node:assert/strict");
+const {malaysiaDay,midnight,advance}=require("./functions/recurring_date");
+assert.equal(malaysiaDay(Date.parse("2026-12-28T15:59:59.999Z")),"2026-12-28");
+assert.equal(malaysiaDay(Date.parse("2026-12-28T16:00:00.000Z")),"2026-12-29");
+assert.equal(midnight("2026-12-29"),Date.parse("2026-12-28T16:00:00Z"));
+assert.equal(advance("2026-12-31",1),"2027-01-01");
+assert.equal(advance("2028-02-28",1),"2028-02-29");
+assert.equal(advance("2028-02-29",1),"2028-03-01");
+assert.throws(()=>midnight("2027-02-29"));
+assert.equal(malaysiaDay(Date.parse("2026-12-28T23:00:00-08:00")),"2026-12-29");
+assert.equal(malaysiaDay(Date.parse("2026-12-29T16:00:00+09:00")),"2026-12-29");
+console.log("PASS: Malaysia midnight, travel offsets, month/year/leap day; host TZ independent");
