@@ -1435,6 +1435,7 @@ struct PocketSettingsScreen: View {
     var onBackupRestore: ((Stage1NativeBackup, Stage1Ledger) -> String?)? = nil
     var personalMode = false
     var onPersonalSignOut: (() -> Void)? = nil
+    var onOpenLiveLedger: (() -> Void)? = nil
     var onUploadIcons: (() async -> String)? = nil
     var onDownloadIcons: (() async -> String)? = nil
     @State private var iconSyncMessage: String?
@@ -1529,6 +1530,10 @@ struct PocketSettingsScreen: View {
                 }
                 if personalMode {
                     section("Backup & Sync") {
+                        if let onOpenLiveLedger {
+                            Button("Open live Flutter ledger", systemImage: "icloud", action: onOpenLiveLedger)
+                            Divider()
+                        }
                         Text("Personal ledger stored on this device. Flutter cloud backup remains read-only.").font(.caption).foregroundStyle(.secondary)
                         Divider()
                         row("Export JSON Backup", "arrow.down.document", route: .backupExport)

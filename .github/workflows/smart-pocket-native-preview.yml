@@ -1,7 +1,7 @@
 name: SwiftUI iOS compile
 on:
   push:
-    branches: [preview/smart-pocket-swiftui, feature/smart-pocket-personal-ios, fix/native-personal-icons-categories]
+    branches: [preview/smart-pocket-swiftui, feature/smart-pocket-personal-ios, fix/native-personal-icons-categories, feature/native-production-read-services]
     paths: ['native-ios/**', 'firestore.rules', 'firebase.emulator.json', '.github/workflows/smart-pocket-native-preview.yml', '.github/scripts/xcode-crash-summary.py', '.github/scripts/check-swift-utf8.py']
 permissions:
   contents: read
@@ -125,7 +125,7 @@ jobs:
           fi
 
   icon-rules-preflight:
-    if: (github.ref == 'refs/heads/feature/smart-pocket-personal-ios' || github.ref == 'refs/heads/fix/native-personal-icons-categories')
+    if: (github.ref == 'refs/heads/feature/smart-pocket-personal-ios' || github.ref == 'refs/heads/fix/native-personal-icons-categories' || github.ref == 'refs/heads/feature/native-production-read-services')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -147,7 +147,7 @@ jobs:
           bash native-ios/firebase-emulator-preflight.sh --host-only
 
   google-device-package:
-    if: always() && needs.ledger-domain-tests.result == 'success' && (((github.ref == 'refs/heads/feature/smart-pocket-personal-ios' || github.ref == 'refs/heads/fix/native-personal-icons-categories') && needs.icon-rules-preflight.result == 'success') || ((github.ref != 'refs/heads/feature/smart-pocket-personal-ios' && github.ref != 'refs/heads/fix/native-personal-icons-categories') && contains(github.event.head_commit.message, '[google-device-build]')))
+    if: always() && needs.ledger-domain-tests.result == 'success' && (((github.ref == 'refs/heads/feature/smart-pocket-personal-ios' || github.ref == 'refs/heads/fix/native-personal-icons-categories' || github.ref == 'refs/heads/feature/native-production-read-services') && needs.icon-rules-preflight.result == 'success') || ((github.ref != 'refs/heads/feature/smart-pocket-personal-ios' && github.ref != 'refs/heads/fix/native-personal-icons-categories' && github.ref != 'refs/heads/feature/native-production-read-services') && contains(github.event.head_commit.message, '[google-device-build]')))
     needs: [ledger-domain-tests, icon-rules-preflight]
     runs-on: macos-26-intel
     timeout-minutes: 50
