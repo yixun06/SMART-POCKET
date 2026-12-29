@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:js_interop';
+import 'package:web/web.dart' as web;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -5,6 +8,31 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
 import 'package:smart_pocket/data/services/shared_ledger_command_contract.dart';
 import 'package:smart_pocket/data/services/shared_ledger_sdk_adapter.dart';
+
+// FlutterFire dynamically imports a gstatic CDN module and fails to resolve
+// its promise on a blocked import. Preload the exact supported Firebase
+// modular SDK from an isolated, locally served esbuild bundle in this test.
+Future<void> loadSyntheticSDK() {
+  final done = Completer<void>();
+  final tag = web.document.createElement('script') as web.HTMLScriptElement;
+  tag.src = 'http://127.0.0.1:8765/firebase-sdk.js';
+  tag.crossOrigin = 'anonymous';
+  tag.addEventListener(
+    'load',
+    ((web.Event _) {
+      if (!done.isCompleted) done.complete();
+    }).toJS,
+  );
+  tag.addEventListener(
+    'error',
+    ((web.Event _) {
+      if (!done.isCompleted)
+        done.completeError(StateError('Local synthetic SDK unavailable'));
+    }).toJS,
+  );
+  web.document.head!.appendChild(tag);
+  return done.future;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -22,6 +50,7 @@ void main() {
         return value;
       }
 
+      await stage('load local Firebase JS SDK', loadSyntheticSDK());
       final app = await stage(
         'initialize Firebase',
         Firebase.initializeApp(
