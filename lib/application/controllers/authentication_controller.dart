@@ -26,6 +26,31 @@ class AuthenticationController extends ChangeNotifier {
 
   String? get currentUserId => _authService.currentUserId;
   bool get isLoggedIn => currentUserId != null;
+  bool get canChangeEmail =>
+      _authService.credentialIdentity?.canChangeEmail == true;
+  bool get canChangePassword =>
+      _authService.credentialIdentity?.passwordLinked == true;
+  String? _emailRequestOwner, _emailRequested;
+  Future<bool> refreshVerifiedEmail(String uid) async {
+    _start();
+    try {
+      final confirmed = await _authService.refreshVerifiedEmail(
+        uid,
+        expected: _emailRequestOwner == uid ? _emailRequested : null,
+      );
+      if (!confirmed) {
+        _fail('Not verified yet. Open the email link, then check again.');
+        return false;
+      }
+      _emailRequestOwner = null;
+      _emailRequested = null;
+      _stop();
+      return true;
+    } catch (e) {
+      _fail(_authService.mapAuthError(e));
+      return false;
+    }
+  }
 
   Future<bool> isSurveyCompleted(String uid) {
     return _authService.isSurveyCompleted(uid);
@@ -190,15 +215,19 @@ class AuthenticationController extends ChangeNotifier {
   }
 
   Future<bool> changeEmail({
+    required String ownerUid,
     required String newEmail,
     required String currentPassword,
   }) async {
     _start();
     try {
       await _authService.changeEmail(
+        ownerUid: ownerUid,
         newEmail: newEmail.trim(),
         currentPassword: currentPassword,
       );
+      _emailRequestOwner = ownerUid;
+      _emailRequested = newEmail.trim();
       _stop();
       return true;
     } catch (e) {
@@ -208,6 +237,7 @@ class AuthenticationController extends ChangeNotifier {
   }
 
   Future<bool> changePassword({
+    required String ownerUid,
     required String currentPassword,
     required String newPassword,
   }) async {
@@ -220,6 +250,7 @@ class AuthenticationController extends ChangeNotifier {
     _start();
     try {
       await _authService.changePassword(
+        ownerUid: ownerUid,
         currentPassword: currentPassword,
         newPassword: newPassword,
       );
@@ -247,6 +278,8 @@ class AuthenticationController extends ChangeNotifier {
     _start();
     try {
       await _authService.signOut();
+      _emailRequested = null;
+      _emailRequestOwner = null;
       await _localStorage.clearAll();
       AuthGuardState.setUnlocked(false);
       _stop();

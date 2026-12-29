@@ -1,0 +1,1 @@
+{"firestore":{"rules":"profile-test.rules"},"emulators":{"hub":{"host":"127.0.0.1","port":19440},"logging":{"host":"127.0.0.1","port":19450},"auth":{"host":"127.0.0.1","port":19299},"firestore":{"host":"127.0.0.1","port":19280},"ui":{"enabled":false},"singleProjectMode":true}}

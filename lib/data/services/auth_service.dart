@@ -7,6 +7,7 @@ import 'package:local_auth/error_codes.dart' as auth_error;
 import 'package:local_auth/local_auth.dart';
 import '../../core/utils/constants.dart';
 import '../models/user_model.dart';
+import 'account_credentials.dart';
 
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
@@ -101,66 +102,91 @@ class AuthService {
     if (!kIsWeb) await _googleSignIn.signOut();
   }
 
-  Future<void> reauthenticateWithPassword({
-    required String currentPassword,
-  }) async {
-    final user = _auth.currentUser;
-    if (user == null) {
-      throw FirebaseAuthException(
-        code: 'user-not-found',
-        message: 'User not logged in',
-      );
-    }
-    final email = user.email;
-    if (email == null || email.isEmpty) {
-      throw FirebaseAuthException(
-        code: 'invalid-email',
-        message: 'Current account has no email',
-      );
-    }
-    final credential = EmailAuthProvider.credential(
-      email: email,
-      password: currentPassword,
+  AccountIdentity? get credentialIdentity {
+    final u = currentUser;
+    if (u == null) return null;
+    final google = u.providerData.where((p) => p.providerId == 'google.com');
+    if (google.length > 1) return null;
+    return AccountIdentity(
+      u.uid,
+      u.providerData.map((p) => p.providerId).toSet(),
+      google.isEmpty ? null : google.single.uid,
+      u.email,
+      u.emailVerified,
+      anonymous: u.isAnonymous,
     );
-    await user.reauthenticateWithCredential(credential);
   }
+
+  User _sameUser(String uid) {
+    final u = currentUser;
+    if (u == null || u.uid != uid || u.isAnonymous) {
+      throw const AccountCredentialError('session');
+    }
+    return u;
+  }
+
+  late final _credentials = AccountCredentials(
+    current: () => credentialIdentity,
+    reauthenticate: (uid, pwd) async {
+      final u = _sameUser(uid);
+      if (!u.providerData.any((p) => p.providerId == 'password') ||
+          u.email == null) {
+        throw const AccountCredentialError('provider');
+      }
+      final result = await u.reauthenticateWithCredential(
+        EmailAuthProvider.credential(email: u.email!, password: pwd),
+      );
+      if (result.user?.uid != uid) {
+        throw const AccountCredentialError('session');
+      }
+    },
+    sendVerification: (uid, email) =>
+        _sameUser(uid).verifyBeforeUpdateEmail(email),
+    updatePassword: (uid, password) => _sameUser(uid).updatePassword(password),
+    reload: (uid) => _sameUser(uid).reload(),
+    mirrorEmail: (uid, email) async {
+      final token = await _sameUser(uid).getIdTokenResult(true);
+      final u = _sameUser(uid);
+      if (!u.emailVerified ||
+          u.email != email ||
+          token.claims?['sub'] != uid ||
+          token.claims?['email_verified'] != true ||
+          token.claims?['email'] != email) {
+        throw const AccountCredentialError('session');
+      }
+      // Transactions fail offline. A queued profile edit must not be sent later
+      // under stale credentials. Never create a partial users document here.
+      final ref = _firestore.collection(AppCollections.users).doc(uid);
+      await _firestore.runTransaction((tx) async {
+        final snap = await tx.get(ref);
+        final current = _sameUser(uid);
+        if (current.email != email || !current.emailVerified || !snap.exists) {
+          throw const AccountCredentialError('session');
+        }
+        if (snap.data()?[UserFields.email] != email) {
+          tx.update(ref, {
+            UserFields.email: email,
+            UserFields.updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      });
+    },
+  );
 
   Future<void> changeEmail({
+    required String ownerUid,
     required String newEmail,
     required String currentPassword,
-  }) async {
-    final user = _auth.currentUser;
-    if (user == null) {
-      throw FirebaseAuthException(
-        code: 'user-not-found',
-        message: 'User not logged in',
-      );
-    }
-    await reauthenticateWithPassword(currentPassword: currentPassword);
-    await user.verifyBeforeUpdateEmail(newEmail);
-    await _firestore.collection(AppCollections.users).doc(user.uid).set({
-      UserFields.email: newEmail,
-      UserFields.updatedAt: FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-  }
+  }) => _credentials.requestEmail(ownerUid, newEmail, currentPassword);
 
   Future<void> changePassword({
+    required String ownerUid,
     required String currentPassword,
     required String newPassword,
-  }) async {
-    final user = _auth.currentUser;
-    if (user == null) {
-      throw FirebaseAuthException(
-        code: 'user-not-found',
-        message: 'User not logged in',
-      );
-    }
-    await reauthenticateWithPassword(currentPassword: currentPassword);
-    await user.updatePassword(newPassword);
-    await _firestore.collection(AppCollections.users).doc(user.uid).set({
-      UserFields.updatedAt: FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-  }
+  }) => _credentials.changePassword(ownerUid, currentPassword, newPassword);
+
+  Future<bool> refreshVerifiedEmail(String ownerUid, {String? expected}) =>
+      _credentials.refreshVerifiedEmail(ownerUid, expected: expected);
 
   Future<void> updateDisplayName(String displayName) async {
     final user = _auth.currentUser;
