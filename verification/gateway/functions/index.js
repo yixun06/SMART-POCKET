@@ -354,3 +354,154 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
      writeReceipt(tx,receipt,uid,"shortcut-v1",digest,1);return {replay:false,affected:1};
    });
  });
+const {malaysiaDay,midnight,advance}=require("./recurring_date");
+function dayValid(day){try{midnight(day);return true;}catch(_){return false;}}
+function planDay(value){
+  if(!(value instanceof Timestamp))fail("failed-precondition","unreviewedSchedule");
+  const day=malaysiaDay(value.toMillis());
+  if(!dayValid(day)||value.toMillis()!==midnight(day)||value.nanoseconds!==0)
+    fail("failed-precondition","unreviewedSchedule");
+  return day;
+}
+function stableOccurrence(plan,day){
+  return createHash("sha256").update(JSON.stringify(["recurring-v1",plan,day])).digest("hex");
+}
+function checkPlan(snap,uid,version){
+  const d=snap.data();
+  if(!d||d.user_id!==uid||d.gateway_recurrence_reviewed!==true)
+    fail("failed-precondition","legacyPlanReview");
+  if(d.version!==version||!Number.isSafeInteger(version)||version<1)
+    fail("failed-precondition","scheduleChanged");
+  if(d.last_completed_day!=null&&!dayValid(d.last_completed_day))fail("failed-precondition","unreviewedSchedule");
+  if(d.legacy_reviewed_through_day!=null&&!dayValid(d.legacy_reviewed_through_day))fail("failed-precondition","unreviewedSchedule");
+  return d;
+}
+function planPosting(d,day){
+  const note=typeof d.note==="string"&&d.note.trim()?d.note:d.label;
+  const p={kind:d.type,amount:minor(d.amount),account:d.accountId,target:d.type==="transfer"?d.toAccountId:null,
+    category:d.type==="transfer"?"transfer":d.categoryId,eventMillis:midnight(day),note,allocations:{}};
+  posting(p);return p;
+}
+async function olderExecutionGuard(tx,root,plan,day){
+  // Old receipts used planId+date+version, and are separate from the old
+  // ledger writes. Even a failed or partial execution may have posted.
+  // Reviewed baseline is required, and same-day legacy records are never
+  // automatically converted into a new receipt or re-executed.
+  const docs=await tx.get(root.collection("recurring_executions").where("planId","==",plan)
+      .where("date",">=",Timestamp.fromMillis(midnight(day)))
+      .where("date","<",Timestamp.fromMillis(midnight(day)+86400000)).limit(101));
+  if(docs.docs.some(d=>d.data().gateway_occurrence!==true)||docs.size>100)
+    fail("failed-precondition","legacyExecutionReview");
+}
+// Server derives the logical occurrence from planId + Malaysia business date.
+// Version is only the expected revision. No client-supplied clock or amount.
+exports.submitRecurringOccurrence=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+  const {database,uid,root,r}=gateCommand(request,["owner","operation","plan","version","businessDay"]);
+  if(!isID(r.plan)||!dayValid(r.businessDay)||!Number.isSafeInteger(r.version)||r.version<1)fail();
+  const day=r.businessDay, key=stableOccurrence(r.plan,day), id="recurring_"+key;
+  if(r.operation!==id)fail("invalid-argument","stableOccurrenceRequired");
+  const receipt=root.collection("ledger_command_receipts").doc(id);
+  const plan=root.collection("recurring_plans").doc(r.plan);
+  const row=root.collection("transactions").doc(id), exec=root.collection("recurring_executions").doc(id);
+  return database.runTransaction(async tx=>{
+    const oldReceipt=await tx.get(receipt);
+    if(oldReceipt.exists){
+      const d=oldReceipt.data();
+      if(d.owner!==uid||d.family!=="recurring-v1"||d.plan_id!==r.plan||d.business_day!==day)
+        fail("failed-precondition","operationConflict");
+      // A successful occurrence replays even after schedule version changed.
+      return {replay:true,affected:1};
+    }
+    const snap=await tx.get(plan), d=checkPlan(snap,uid,r.version);
+    const existing=await tx.get(row), executed=await tx.get(exec);
+    if(existing.exists||executed.exists)fail("failed-precondition","legacyExecutionReview");
+    const today=malaysiaDay(Date.now()), start=planDay(d.startDate), end=planDay(d.endDate), due=planDay(d.nextRunAt);
+    if(d.active!==true||day!==due||day>today||day<start||day>end||
+       (d.last_completed_day!=null&&day<=d.last_completed_day)||
+       (d.legacy_reviewed_through_day!=null&&day<=d.legacy_reviewed_through_day))
+      fail("failed-precondition","notDueOrAlreadyProcessed");
+    if(!Number.isSafeInteger(d.intervalDays)||d.intervalDays<1||d.intervalDays>36500)fail();
+    await olderExecutionGuard(tx,root,r.plan,day);
+    const p=planPosting(d,day), effect=posting(p);
+    if(p.kind!=="transfer"){
+      const cat=ownRecord(await tx.get(root.collection("categories").doc(p.category)),uid,p.kind);
+      if(cat.archived===true)fail("failed-precondition","categoryArchived");
+    }
+    const updates=new Map(),accounts=root.collection("accounts");
+    for(const [account,delta] of effect){
+      const a=(await tx.get(accounts.doc(account))).data();
+      if(!a||a.user_id!==uid||a.type==="investment"||a.kind==="investment"||a.is_virtual===true)
+        fail("failed-precondition","accountMismatch");
+      const next=minor(a.balance)+delta;
+      if(next<0||next>cap)fail("failed-precondition","invalidBalance");
+      updates.set(account,next);
+    }
+    const nextDay=advance(day,d.intervalDays), now=FieldValue.serverTimestamp();
+    for(const [account,value] of updates)tx.update(accounts.doc(account),{balance:value/100,balance_revision:id,updated_at:now});
+    const data={_id:id,user_id:uid,account_id:p.account,category_id:p.category,type:p.kind,amount:p.amount/100,
+      note:p.note,source:"recurring",command_revision:id,datetime:Timestamp.fromMillis(midnight(day)),created_at:now,updated_at:now};
+    if(p.target!==null)data.to_account_id=p.target;
+    tx.create(row,data);
+    tx.create(exec,{id,planId:r.plan,date:Timestamp.fromMillis(midnight(day)),status:"success",error:null,
+      gateway_occurrence:true,business_day:day,schedule_version:r.version,lastTriedAt:now,createdAt:now});
+    tx.update(plan,{nextRunAt:Timestamp.fromMillis(midnight(nextDay)),active:nextDay<=end,last_completed_day:day,updated_at:now});
+    const digest=digestFor("recurring-v1",[uid,r.plan,day,r.version,p.kind,p.amount,p.account,p.target,p.category,p.note]);
+    tx.create(receipt,{version:1,owner:uid,family:"recurring-v1",digest,plan_id:r.plan,business_day:day,
+      schedule_version:r.version,transaction_id:id,affected:1,created_at:now});
+    return {replay:false,affected:1};
+  });
+});
+
+// An edit never re-runs a completed business day and cannot silently skip an
+// overdue, still-pending old occurrence. Large/uncertain legacy schedules must
+// be reconciled separately first. Archive/deactivate is not historical deletion.
+exports.submitRecurringPlan=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+  const {database,uid,root,r}=gateCommand(request,["owner","operation","plan","expectedVersion","desired"]);
+  const p=r.desired, keys=["type","label","amount","account","target","category","note","intervalDays","startDay","endDay","active"];
+  if(!isID(r.plan)||!(r.expectedVersion===null||(Number.isSafeInteger(r.expectedVersion)&&r.expectedVersion>=1))||
+     !exact(p,keys)||!smallText(p.label,120)||!p.label.trim()||!minorNonnegative(p.amount)||p.amount===0||
+     !smallText(p.note,512)||!dayValid(p.startDay)||!dayValid(p.endDay)||p.endDay<p.startDay||
+     !Number.isSafeInteger(p.intervalDays)||p.intervalDays<1||p.intervalDays>36500||typeof p.active!=="boolean")fail();
+  const template={kind:p.type,amount:p.amount,account:p.account,target:p.type==="transfer"?p.target:null,
+    category:p.type==="transfer"?"transfer":p.category,eventMillis:midnight(p.startDay),note:p.note||p.label,allocations:{}};
+  if((p.type==="transfer"?p.category!==null:p.target!==null))fail();
+  posting(template);
+  const digest=digestFor("recurring-plan-v1",[uid,r.operation,r.plan,r.expectedVersion,...keys.map(k=>p[k])]);
+  const receipt=root.collection("ledger_command_receipts").doc(r.operation),ref=root.collection("recurring_plans").doc(r.plan);
+  return database.runTransaction(async tx=>{
+    const replay=await checkedReceipt(tx,receipt,uid,"recurring-plan-v1",digest);if(replay)return replay;
+    const snap=await tx.get(ref), today=malaysiaDay(Date.now());
+    let old=null, anchor=today;
+    if(r.expectedVersion===null){if(snap.exists)fail("failed-precondition","recordExists");}
+    else{
+      old=checkPlan(snap,uid,r.expectedVersion);
+      // No edit that jumps over an unprocessed due day, even if inactive was
+      // requested. Explicit reconciliation/skip policy is a separate command.
+      if(old.active===true&&planDay(old.nextRunAt)<today&&
+        (old.last_completed_day==null||planDay(old.nextRunAt)>old.last_completed_day))
+        fail("failed-precondition","pendingOccurrence");
+      if(old.last_completed_day!=null&&old.last_completed_day>=anchor)anchor=advance(old.last_completed_day,1);
+      if(old.legacy_reviewed_through_day!=null&&old.legacy_reviewed_through_day>=anchor)anchor=advance(old.legacy_reviewed_through_day,1);
+    }
+    if(p.type!=="transfer"){
+      const category=ownRecord(await tx.get(root.collection("categories").doc(template.category)),uid,p.type);
+      if(category.archived===true)fail("failed-precondition","categoryArchived");
+    }
+    for(const id of posting(template).keys()){
+      const a=(await tx.get(root.collection("accounts").doc(id))).data();
+      if(!a||a.user_id!==uid||a.type==="investment"||a.kind==="investment"||a.is_virtual===true)
+        fail("failed-precondition","accountMismatch");
+    }
+    let day=p.startDay;
+    if(day<anchor)day=advance(day,Math.ceil((midnight(anchor)-midnight(day))/86400000/p.intervalDays)*p.intervalDays);
+    const now=FieldValue.serverTimestamp(), version=(r.expectedVersion??0)+1;
+    const data={_id:r.plan,user_id:uid,type:p.type,label:p.label.trim(),amount:p.amount/100,accountId:p.account,
+      toAccountId:p.target,categoryId:p.category,note:p.note,intervalDays:p.intervalDays,startDate:Timestamp.fromMillis(midnight(p.startDay)),
+      endDate:Timestamp.fromMillis(midnight(p.endDay)),nextRunAt:Timestamp.fromMillis(midnight(day)),active:p.active&&day<=p.endDay,
+      version,gateway_recurrence_reviewed:true,updated_at:now};
+    if(old===null)tx.create(ref,{...data,last_completed_day:null,legacy_reviewed_through_day:null,created_at:now});
+    else tx.update(ref,data);
+    writeReceipt(tx,receipt,uid,"recurring-plan-v1",digest,1);
+    return {replay:false,affected:1};
+  });
+ });

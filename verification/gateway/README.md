@@ -71,3 +71,18 @@ decision and separate user approval.
   unknown attributes remain intact. Legacy missing revisions fail closed for
   correction until an explicit migration baseline is agreed.
 - Budget and Shortcut have separate metadata-only commands with exact fields, amount/type/category/owner and expected mutation revision checks. No ledger effects. Recurring, full account/profile metadata and maintenance restore still need dedicated command contracts and coordinated client rollout.
+
+## Recurrence proof: approved Malaysia business date
+The trusted server validates Asia/Kuala_Lumpur dates and derives a stable
+occurrence receipt and transaction id from plan ID and day; schedule version
+is only the expected revision. Each occurrence's actual balance changes, row,
+execution status, next due cursor and receipt are one transaction. Concurrent
+devices and retries return the same receipt, and editing a completed plan on
+the same day cannot trigger a second posting. Future dates are server-rejected;
+a reviewed overdue occurrence may be posted once per distinct business date.
+Edits cannot silently advance an overdue pending occurrence. All existing
+legacy schedules need explicit reviewed baseline and legacy execution
+reconciliation, including a check for old receipts even if status failed.
+No automatic re-computation of old records. Named time zone calculations
+and midnight/leap/travel tests are synthetic. Old Flutter and iOS clients
+remain unchanged; designated single platform continues until staged rollout.

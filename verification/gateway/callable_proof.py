@@ -207,4 +207,84 @@ def main():
     assert get(root+"/transactions")[1].get("documents",[])==ledger_before
     assert get(receipts+"shortcut3",other)[0]==403
     print("PASS: independent budget and shortcut metadata commands validate references and revisions; zero ledger/balance effects")
+    # Recurring plan + Malaysia business day is immutable across versions and
+    # devices. Authenticated clients cannot choose arbitrary clock/amount.
+    from datetime import datetime,timedelta
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kuala_Lumpur")).date()
+    day=today.isoformat(); tomorrow=(today+timedelta(days=1)).isoformat()
+    yesterday=(today-timedelta(days=1)).isoformat()
+    end=(today+timedelta(days=5)).isoformat()
+    def plan_data(**patch):
+        return {"type":"expense","label":"Synthetic recurrence","amount":1000,"account":"new_bank",
+            "target":None,"category":"otherfood","note":"","intervalDays":1,"startDay":day,"endDay":end,"active":True,**patch}
+    def plan_cmd(op,plan,expected,desired,who=token,expect=True):
+        return invoke("submitRecurringPlan",{"owner":uid,"operation":op,"plan":plan,"expectedVersion":expected,
+            "desired":desired},who,expect)
+    def occ_id(plan,when):
+        return "recurring_"+hashlib.sha256(json.dumps(["recurring-v1",plan,when],separators=(",",":")).encode()).hexdigest()
+    def occur(plan,version,when,who=token,expect=True,op=None):
+        return invoke("submitRecurringOccurrence",{"owner":uid,"operation":op or occ_id(plan,when),
+            "plan":plan,"version":version,"businessDay":when},who,expect)
+    before=balance(newacc)
+    assert not plan_cmd("recPlan1","plan1",None,plan_data())["replay"]
+    assert plan_cmd("recPlan1","plan1",None,plan_data())["replay"]
+    occur("plan1",1,day,who=other,expect=False)
+    occur("plan1",1,day,expect=False,op="randomOperation")
+    occur("plan1",1,tomorrow,expect=False)
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda _:occur("plan1",1,day)["replay"],[0,1]))
+    assert sorted(results)==[False,True],results
+    assert balance(newacc)==before-10
+    occurrence=occ_id("plan1",day)
+    assert get(root+"/transactions/"+occurrence)[1]["fields"]["source"]["stringValue"]=="recurring"
+    success_exec=get(root+"/recurring_executions/"+occurrence)[1]["fields"]
+    assert success_exec["schedule_version"]["integerValue"]=="1"
+    assert get(receipts+occurrence)[0]==200
+    assert not plan_cmd("recPlanEdit","plan1",1,plan_data(amount=700))["replay"]
+    assert occur("plan1",2,day)["replay"] and occur("plan1",1,day)["replay"]
+    assert balance(newacc)==before-10
+    updated=get(root+"/recurring_plans/plan1")[1]["fields"]
+    assert updated["version"]["integerValue"]=="2"
+    assert datetime.fromisoformat(updated["nextRunAt"]["timestampValue"].replace("Z","+00:00")).astimezone(ZoneInfo("Asia/Kuala_Lumpur")).date().isoformat()==tomorrow
+    occur("plan1",2,tomorrow,expect=False)
+    plan_cmd("stalePlanEdit","plan1",1,plan_data(),expect=False)
+    # Existing legacy versioned execution (even success) is a review hold,
+    # not automatic conversion or re-posting. Unreviewed plan also fails closed.
+    def ts(when):
+        return {"timestampValue":datetime.fromisoformat(when+"T00:00:00+08:00").isoformat()}
+    def seed_plan(id,when,reviewed=True,amount=1):
+        fields=f(_id=id,user_id=uid,type="expense",label="Legacy synthetic",amount=amount,
+            accountId="new_bank",categoryId="otherfood",note="",intervalDays=1,version=1)
+        fields.update({"startDate":ts(when),"endDate":ts(end),"nextRunAt":ts(when),
+            "active":{"booleanValue":True},"gateway_recurrence_reviewed":{"booleanValue":reviewed}})
+        assert patch(root+"/recurring_plans/"+id,fields)==200
+    seed_plan("legacyUnreviewed",day,False)
+    occur("legacyUnreviewed",1,day,expect=False)
+    seed_plan("legacySuccess",day)
+    existing=f(id="legacySuccess_"+day+"_v3",planId="legacySuccess",status="success")
+    existing["date"]=ts(day)
+    assert patch(root+"/recurring_executions/legacy-success-record",existing)==200
+    legacy_before=get(root+"/recurring_executions/legacy-success-record")[1]["fields"]
+    err=occur("legacySuccess",1,day,expect=False)
+    assert err["message"]=="legacyExecutionReview"
+    assert balance(newacc)==before-10
+    assert get(receipts+occ_id("legacySuccess",day))[0]==404
+    assert get(root+"/recurring_executions/legacy-success-record")[1]["fields"]==legacy_before
+    # An overdue occurrence cannot be lost because of a plan edit; reviewed
+    # catch-up executes once for each separate Malaysia date.
+    seed_plan("overdue",yesterday)
+    plan_cmd("skipPending","overdue",1,plan_data(),expect=False)
+    assert not occur("overdue",1,yesterday)["replay"]
+    assert occur("overdue",1,yesterday)["replay"]
+    assert not occur("overdue",1,day)["replay"]
+    assert balance(newacc)==before-12
+    seed_plan("insufficient",day,amount=1000000)
+    occur("insufficient",1,day,expect=False)
+    assert get(receipts+occ_id("insufficient",day))[0]==404
+    assert balance(newacc)==before-12
+    assert patch(root+"/recurring_plans/plan1",f(version=9),token)==403
+    assert patch(root+"/recurring_executions/"+occurrence,f(status="failed"),token)==403
+    assert get(receipts+occurrence,other)[0]==403
+    print("PASS: recurrence Malaysia business-day atomic receipt, concurrent devices, same-day edit/retry, future block, legacy review, overdue guard, no partial balance")
 if __name__=="__main__":main()
