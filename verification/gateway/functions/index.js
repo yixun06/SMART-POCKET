@@ -106,19 +106,19 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
     const old=current?posting(current.posting):new Map(), next=r.desired?posting(r.desired):new Map();
     if(r.desired&&r.desired.kind!=="transfer"){
       const d=(await tx.get(root.collection("categories").doc(r.desired.category))).data();
-      if(!d||d.user_id!==uid||d.type!==r.desired.kind)fail("failed-precondition","categoryMismatch");
+      if(!d||d.user_id!==uid||d.type!==r.desired.kind||(d.archived===true&&current?.posting.category!==r.desired.category))fail("failed-precondition","categoryMismatch");
     }
     const updates=new Map();
     for(const id of new Set([...old.keys(),...next.keys()])){
       const snap=await tx.get(accounts.doc(id));
       const d=snap.data();
-      if(!d||d.user_id!==uid||d.type==="investment")fail("failed-precondition","accountMismatch");
+      if(!d||d.user_id!==uid||(d.type==="investment"||d.kind==="investment"))fail("failed-precondition","accountMismatch");
       const balance=minor(d.balance)+(next.get(id)||0)-(old.get(id)||0);
       if(balance<0||balance>cap)fail("failed-precondition","invalidBalance");
       updates.set(id,balance);
     }
     // All SDK reads above, writes below. No partial write on any failure.
-    for(const [id,value] of updates)tx.update(accounts.doc(id),{balance:value/100,updated_at:FieldValue.serverTimestamp()});
+    for(const [id,value] of updates)tx.update(accounts.doc(id),{balance:value/100,balance_revision:r.operation,updated_at:FieldValue.serverTimestamp()});
     if(r.desired){
       const p=r.desired,splits=Object.fromEntries(Object.entries(p.allocations).map(([k,v])=>[k,v/100]));
       const doc={_id:r.transaction,user_id:uid,command_revision:r.operation,account_id:p.account,
@@ -138,3 +138,149 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
     return {replay:false};
   });
 });
+
+ // Maintenance and balance commands use a disjoint, domain-separated digest, but
+ // the same immutable user operation receipt namespace. Existing operation IDs
+ // cannot be reused across command families.
+ function gateCommand(request, keys) {
+   const database=demoDB(), uid=request.auth?.uid, r=request.data;
+   if(!isID(uid)) fail("unauthenticated","authRequired");
+   if(!exact(r,keys)||Buffer.byteLength(JSON.stringify(r))>24000||r.owner!==uid||!isID(r.operation))
+     fail("invalid-argument","invalidCommand");
+   return {database,uid,r,root:database.collection("users").doc(uid)};
+ }
+ function digestFor(family,values) {
+   return createHash("sha256").update(JSON.stringify([family, ...values])).digest("hex");
+ }
+ async function checkedReceipt(tx,ref,uid,family,digest) {
+   const receipt=await tx.get(ref);
+   if(!receipt.exists)return null;
+   const d=receipt.data();
+   if(d.owner!==uid||d.family!==family||d.digest!==digest)fail("failed-precondition","operationConflict");
+   return {replay:true,affected:d.affected??0};
+ }
+ function writeReceipt(tx,ref,uid,family,digest,affected=0) {
+   tx.create(ref,{version:1,owner:uid,family,digest,affected,created_at:FieldValue.serverTimestamp()});
+ }
+ function ownRecord(snap,uid,kind) {
+   const d=snap.data();
+   if(!d||d.user_id!==uid||!["income","expense"].includes(d.type)||(kind&&d.type!==kind))
+     fail("failed-precondition","recordMismatch");
+   return d;
+ }
+
+ // Linked category records are never deleted. A small reassign is atomic; large
+ // moves are refused before any writes until a separately reviewed maintenance
+ // batch workflow has durable progress and no concurrent category writers.
+ exports.submitCategoryCommand=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+   const {database,uid,root,r}=gateCommand(request,["owner","operation","category","action","target"]);
+   if(!isID(r.category)||!["archive","deleteUnused","reassign"].includes(r.action)||
+      (r.action==="reassign"?(!isID(r.target)||r.target===r.category):r.target!==null))fail();
+   const digest=digestFor("category-v1",[uid,r.operation,r.category,r.action,r.target]);
+   const receipt=root.collection("ledger_command_receipts").doc(r.operation), cats=root.collection("categories");
+   return database.runTransaction(async tx=>{
+     const replay=await checkedReceipt(tx,receipt,uid,"category-v1",digest);if(replay)return replay;
+     const source=await tx.get(cats.doc(r.category)), old=ownRecord(source,uid);
+     if(r.action==="archive"){
+       tx.update(source.ref,{archived:true,updated_at:FieldValue.serverTimestamp()});
+       writeReceipt(tx,receipt,uid,"category-v1",digest);
+       return {replay:false,affected:0};
+     }
+     if(r.action==="reassign"){
+       const target=ownRecord(await tx.get(cats.doc(r.target)),uid,old.type);
+       if(target.archived===true)fail("failed-precondition","targetArchived");
+     }
+     const queries=[["transactions","category_id"],["shortcuts","category_id"],["recurring_plans","categoryId"],
+                    ["recurring","category_id"],["recurring","categoryId"]];
+     const hits=new Map();
+     for(const [collection,field] of queries){
+       const docs=await tx.get(root.collection(collection).where(field,"==",r.category).limit(101));
+       for(const doc of docs.docs){
+         const d=ownRecord(doc,uid,old.type), prior=hits.get(doc.ref.path);
+         if(prior){prior.fields.push(field);continue;}
+         hits.set(doc.ref.path,{doc,d,fields:[field],collection});
+       }
+       if(hits.size>100)fail("failed-precondition","boundedMaintenanceRequired");
+     }
+     if(r.action==="deleteUnused"){
+       if(hits.size)fail("failed-precondition","categoryStillInUse");
+       tx.delete(source.ref);
+     }else{
+       for(const {doc,d,fields,collection} of hits.values()){
+         const patch={updated_at:FieldValue.serverTimestamp()};
+         for(const field of fields)patch[field]=r.target;
+         if(collection==="transactions"&&isID(d.command_revision))patch.command_revision=r.operation;
+         tx.update(doc.ref,patch);
+       }
+       tx.update(source.ref,{archived:true,updated_at:FieldValue.serverTimestamp()});
+     }
+     writeReceipt(tx,receipt,uid,"category-v1",digest,hits.size);
+     return {replay:false,affected:hits.size};
+   });
+ });
+
+ const minorNonnegative=x=>Number.isSafeInteger(x)&&x>=0&&x<=cap;
+ const smallText=(x,n)=>typeof x==="string"&&Buffer.byteLength(x)<=n;
+ function accountMeta(x){
+   return exact(x,["name","provider","type","isLiquid","accountNumber","tag"])&&
+     smallText(x.name,120)&&x.name.trim().length>0&&smallText(x.provider,120)&&
+     ["cash","bank","ewallet","investment"].includes(x.type)&&typeof x.isLiquid==="boolean"&&
+     smallText(x.accountNumber,80)&&smallText(x.tag,80);
+ }
+ // Opening creates a new account, never overwrites one. Adjustment and investment
+ // valuation must carry the account's reviewed current balance and revision. All
+ // trace records retain Flutter's adjustment format, including signed deltas;
+ // explicit command_kind identifies the reason without changing that reader schema.
+ exports.submitBalanceCommand=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+   const {database,uid,root,r}=gateCommand(request,["owner","operation","account","action","expected","target","metadata","note"]);
+   if(!isID(r.account)||!["opening","adjustment","investment"].includes(r.action)||
+      !minorNonnegative(r.target)||!smallText(r.note,512)||r.note.trim().length===0)fail();
+   if(r.action==="opening"){
+     if(r.expected!==null||!accountMeta(r.metadata))fail();
+   }else if(r.metadata!==null||!exact(r.expected,["minor","revision"])||!minorNonnegative(r.expected.minor)||
+       !isID(r.expected.revision))fail();
+   const m=r.metadata, digest=digestFor("balance-v1",[uid,r.operation,r.account,r.action,
+      r.expected?.minor??null,r.expected?.revision??null,r.target,
+      m?[m.name,m.provider,m.type,m.isLiquid,m.accountNumber,m.tag]:null,r.note]);
+   const receipt=root.collection("ledger_command_receipts").doc(r.operation);
+   const account=root.collection("accounts").doc(r.account);
+   const traceID="balance_"+createHash("sha256").update(r.operation).digest("hex");
+   const row=root.collection("transactions").doc(traceID);
+   const pnl=root.collection("investment_pnl_logs").doc(traceID);
+   return database.runTransaction(async tx=>{
+     const replay=await checkedReceipt(tx,receipt,uid,"balance-v1",digest);if(replay)return replay;
+     const a=await tx.get(account), trace=await tx.get(row), profit=await tx.get(pnl);
+     if(trace.exists||profit.exists)fail("failed-precondition","traceConflict");
+     let prior=0, investment=false, name;
+     if(r.action==="opening"){
+       if(a.exists)fail("failed-precondition","accountExists");
+       investment=m.type==="investment";name=m.name.trim();
+     }else{
+       const d=a.data();
+       if(!d||d.user_id!==uid||d.balance_revision!==r.expected.revision||minor(d.balance)!==r.expected.minor)
+         fail("failed-precondition","staleBalance");
+       prior=minor(d.balance);investment=d.type==="investment"||d.kind==="investment";name=d.name||"Investment";
+       if((r.action==="investment")!==investment)fail("failed-precondition","wrongAccountKind");
+     }
+     const change=r.target-prior, now=FieldValue.serverTimestamp();
+     if(r.action==="opening"){
+       tx.create(account,{_id:r.account,user_id:uid,name,provider:m.provider.trim(),type:m.type,
+         kind:investment?"investment":"standard",balance:r.target/100,balance_revision:r.operation,
+         is_liquid:investment?false:m.isLiquid,account_number:m.accountNumber,tag:m.tag,created_at:now,updated_at:now});
+     }else tx.update(account,{balance:r.target/100,balance_revision:r.operation,updated_at:now});
+     // Record the explicit opening even if zero, and explicit nonzero corrections.
+     if(change!==0||r.action==="opening"){
+       tx.create(row,{_id:traceID,user_id:uid,account_id:r.account,category_id:"adjustment",type:"adjustment",
+         amount:change/100,note:r.note,source:"manual_correction",command_kind:r.action,
+         command_revision:r.operation,splits:{[r.account]:change/100},split_details:{[r.account]:change/100},
+         datetime:now,created_at:now,updated_at:now});
+     }
+     if(r.action==="investment"&&change!==0){
+       tx.create(pnl,{_id:traceID,user_id:uid,account_id:r.account,account_name:name,
+         old_balance:prior/100,new_balance:r.target/100,diff:Math.abs(change)/100,
+         pnl_type:change>0?"profit":"loss",note:r.note,created_at:now,updated_at:now});
+     }
+     writeReceipt(tx,receipt,uid,"balance-v1",digest,change!==0?1:0);
+     return {replay:false,affected:change!==0?1:0};
+   });
+ });

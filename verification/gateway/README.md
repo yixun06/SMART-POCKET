@@ -51,3 +51,24 @@ No other command routes are implemented or production-enabled. All clients must 
 coordinated before migrating rules; authenticating an owner is not a substitute
 for validating every allowed command. Future deployment requires explicit billing
 decision and separate user approval.
+
+## Approved category and account rules (additional demo callable)
+- Archive retains every category ID and historical transaction and blocks future new
+  postings to the archived ID. Delete only if no transaction, shortcut, or recurring
+  reference is found. Reassign only to a non-archived same-type category belonging
+  to the owner, preserves all balances/unknown fields, and retains the old category
+  as archived. Existing transaction revisions are advanced so stale editors fail.
+- Reassignment is capped at 100 distinct referenced records per atomic command.
+  More records fail with boundedMaintenanceRequired before any changes. A larger
+  migration must explicitly freeze source/target category usage, provide stable
+  operation/batch receipts and durable progress, and alter only category links.
+  It must not change money or delete transactions.
+- Explicit Opening creates a new account and trace; no rewriting existing account.
+  Adjustment and investment valuation require the exact reviewed balance revision
+  as well as value. Adjustment creates a compatible Flutter adjustment row with
+  signed delta; investment also creates a compatible P/L entry. No direct balance
+  patch. Receipts are immutable and atomic with the effects. Account and transaction
+  unknown attributes remain intact. Legacy missing revisions fail closed for
+  correction until an explicit migration baseline is agreed.
+- Budget, shortcut CRUD, recurring, full account/profile metadata and maintenance
+  restore still need dedicated command contracts and coordinated client rollout.
