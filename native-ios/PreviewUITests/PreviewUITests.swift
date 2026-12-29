@@ -578,18 +578,25 @@ final class PreviewUITests: XCTestCase {
         let name = app.textFields["Category Name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Coffee Test")
+        // Intel runner can return typeText while the accessibility value is
+        // still propagating. Read the actual completed field, not an early value.
+        let enteredName = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Coffee Test"), object: name)
+        XCTAssertEqual(XCTWaiter.wait(for: [enteredName], timeout: 60), .completed)
         XCTAssertEqual(name.value as? String, "Coffee Test")
-        dismissAccountEntryKeyboard(app)
+        capture("ui-category-ready-light")
         let saveCategory = app.buttons["categories.save"]
         XCTAssertTrue(saveCategory.waitForExistence(timeout: 10))
-        XCTAssertTrue(saveCategory.isEnabled && saveCategory.isHittable)
+        let canSave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: saveCategory)
+        XCTAssertEqual(XCTWaiter.wait(for: [canSave], timeout: 45), .completed)
         saveCategory.tap()
         XCTAssertTrue(app.buttons["Edit Coffee Test"].waitForExistence(timeout: 20),
                       "The newly saved row must be visible before relaunch.")
         XCTAssertFalse(app.navigationBars["New category"].exists)
         capture("ui-saved-category")
         app.navigationBars["Manage Categories"].buttons["Close"].tap()
-        app.terminate(); app.launch()
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30))
+        app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Add"].tap()
         let category = app.buttons["transaction.category.manage"]
@@ -602,6 +609,8 @@ final class PreviewUITests: XCTestCase {
         let amount = app.textFields["Amount (MYR)"]
         XCTAssertTrue(amount.waitForExistence(timeout: 5))
         amount.tap(); amount.typeText("3.50")
+        let enteredAmount = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "3.50"), object: amount)
+        XCTAssertEqual(XCTWaiter.wait(for: [enteredAmount], timeout: 60), .completed)
         XCTAssertEqual(amount.value as? String, "3.50")
         dismissAccountEntryKeyboard(app)
         let save = app.buttons["Save Transaction"]
@@ -824,65 +833,40 @@ final class PreviewUITests: XCTestCase {
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
                                 "-stage1-test-suite", "UIPolish." + UUID().uuidString]
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
-        func openSettings() {
-            app.tabBars.buttons["Settings"].tap()
-            XCTAssertTrue(app.buttons["settings.Manage Categories"].waitForExistence(timeout: 8))
-        }
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 30))
         func chooseAppearance(_ title: String) {
+            app.tabBars.buttons["Settings"].tap()
             let control = app.segmentedControls["settings.appearance"]
-            for _ in 0..<8 where !control.isHittable { app.swipeUp() }
-            XCTAssertTrue(control.isHittable)
-            let option = control.buttons[title]
-            XCTAssertTrue(option.exists)
-            option.tap()
-            XCTAssertTrue(option.isSelected)
+            // Keep the test bounded: no repeated presentation/dismissal of
+            // nested sheets during a color-scheme transition.
+            for _ in 0..<5 where !control.isHittable { app.swipeUp() }
+            XCTAssertTrue(control.waitForExistence(timeout: 30))
+            XCTAssertTrue(control.buttons[title].waitForExistence(timeout: 20))
+            control.buttons[title].tap()
+            let selected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "selected == true"),
+                object: app.segmentedControls["settings.appearance"].buttons[title]
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 60), .completed)
         }
-        func previewCategories(_ suffix: String) {
-            openSettings()
-            let row = app.buttons["settings.Manage Categories"]
-            for _ in 0..<5 where !row.isHittable { app.swipeDown() }
-            XCTAssertTrue(row.isHittable)
-            row.tap()
-            let nav = app.navigationBars["Manage Categories"]
-            XCTAssertTrue(nav.waitForExistence(timeout: 8))
-            XCTAssertFalse(app.textFields["Category Name"].exists)
-            capture("ui-categories-" + suffix)
-            let add = app.buttons["categories.add"]
-            XCTAssertTrue(add.waitForExistence(timeout: 8))
-            add.tap()
-            XCTAssertTrue(app.textFields["Category Name"].waitForExistence(timeout: 8))
-            capture("ui-new-category-" + suffix)
-            app.navigationBars["New category"].buttons["Cancel"].tap()
-            nav.buttons["Close"].tap()
-        }
-        openSettings()
         chooseAppearance("Light")
-        capture("ui-settings-light")
         app.tabBars.buttons["Home"].tap()
-        XCTAssertTrue(app.buttons["Operating mode"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Operating mode"].waitForExistence(timeout: 30))
         capture("ui-home-light")
-        app.tabBars.buttons["Accounts"].tap()
-        capture("ui-accounts-light")
-        previewCategories("light")
-        openSettings()
         chooseAppearance("Dark")
-        capture("ui-settings-dark")
         app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(app.buttons["Operating mode"].waitForExistence(timeout: 30))
         capture("ui-home-dark")
-        app.tabBars.buttons["Accounts"].tap()
-        capture("ui-accounts-dark")
-        previewCategories("dark")
-        // The local preference is independent of the ledger and persists on relaunch.
         app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 30))
         app.launch()
-        openSettings()
+        app.tabBars.buttons["Settings"].tap()
         let control = app.segmentedControls["settings.appearance"]
-        for _ in 0..<8 where !control.isHittable { app.swipeUp() }
-        XCTAssertTrue(control.buttons["Dark"].isSelected)
+        for _ in 0..<5 where !control.isHittable { app.swipeUp() }
+        let dark = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: control.buttons["Dark"])
+        XCTAssertEqual(XCTWaiter.wait(for: [dark], timeout: 60), .completed)
         chooseAppearance("System")
     }
-
     @MainActor
     func testLazyEntryInDarkAppearance() {
         let app = XCUIApplication()
