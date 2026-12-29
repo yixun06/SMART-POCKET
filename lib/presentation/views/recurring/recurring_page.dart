@@ -345,22 +345,26 @@ class _RecurringFormSheetState extends State<_RecurringFormSheet> {
     final cat = context.watch<CategoryController>();
     final rc = context.read<RecurringController>();
 
-    final accounts = tx.accounts;
+    final accounts = tx.activeAccountChoices;
+    final sources = accounts.where((a) =>
+      (a["type"] ?? "").toString().toLowerCase() != "investment" &&
+      (a["kind"] ?? "").toString().toLowerCase() != "investment").toList();
     final cats = cat.categories.where((c) => c.type == _type).toList();
     final isTransfer = _type == 'transfer';
 
-    final accountIds = accounts
+    final accountIds = sources
         .map((a) => (a['_id'] ?? a['id']).toString())
         .toList();
+    final destinationIds = accounts.map((a) => (a["_id"] ?? a["id"]).toString()).toList();
     if (_accountId == null || !accountIds.contains(_accountId)) {
-      _accountId = accountIds.isNotEmpty ? accountIds.first : null;
+      _accountId = widget.editing == null && accountIds.isNotEmpty ? accountIds.first : null;
     }
 
     if (isTransfer) {
       if (_toAccountId == null ||
-          !accountIds.contains(_toAccountId) ||
+          !destinationIds.contains(_toAccountId) ||
           _toAccountId == _accountId) {
-        _toAccountId = accountIds.firstWhere(
+        _toAccountId = widget.editing != null ? null : destinationIds.firstWhere(
           (id) => id != _accountId,
           orElse: () => '',
         );
@@ -413,8 +417,9 @@ class _RecurringFormSheetState extends State<_RecurringFormSheet> {
                     fontSize: 18,
                   ),
                 ),
+                if (tx.choiceScope.needsReview)
+                  const Text("Account data needs review before scheduling."),
                 const SizedBox(height: 12),
-
                 SegmentedButton<String>(
                   segments: const [
                     ButtonSegment(value: 'expense', label: Text('Expense')),
@@ -445,11 +450,12 @@ class _RecurringFormSheetState extends State<_RecurringFormSheet> {
                 const SizedBox(height: 8),
 
                 DropdownButtonFormField<String>(
+                  key: ValueKey<String>("source:"+(_accountId??"")+accountIds.join("|")),
                   initialValue: _accountId,
                   decoration: const InputDecoration(
                     labelText: 'Source Account',
                   ),
-                  items: accounts.map((a) {
+                  items: sources.map((a) {
                     final id = (a['_id'] ?? a['id']).toString();
                     final name = (a['name']?.toString() ?? 'Account');
                     final provider = (a['provider'] ?? a['name'] ?? '')
@@ -482,6 +488,7 @@ class _RecurringFormSheetState extends State<_RecurringFormSheet> {
                 if (isTransfer) ...[
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
+                    key: ValueKey<String>("destination:"+(_toAccountId??"")+destinationIds.join("|")),
                     initialValue: _toAccountId,
                     decoration: const InputDecoration(
                       labelText: 'Destination Account',
