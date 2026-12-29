@@ -73,7 +73,7 @@ import Foundation
     private func checkBalance(_ uid:String,_ expected:Double) async throws{
         let deadline=Date().addingTimeInterval(30)
         while Date()<deadline{if try await balance(uid)==expected{return};try await Task.sleep(nanoseconds:300_000_000)}
-        XCTFail("Expected server ledger balance after reviewed command")
+        throw NSError(domain: "NativeGatewayAcceptance", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected server ledger balance after reviewed command; stopping before subsequent stage"])
     }
     func testActualSharedCloudCreateEditDelete() async throws {
         continueAfterFailure=false

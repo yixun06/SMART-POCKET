@@ -27,7 +27,7 @@ jobs:
           native_only = False
           if event == "push" and before and subprocess.run(["git","cat-file","-e",before+"^{commit}"],capture_output=True).returncode == 0:
               paths = set(subprocess.check_output(["git","diff","--name-only",before,"HEAD"],text=True).splitlines())
-              harness = {"native-ios/GatewayDemo/GatewayDemoHost.swift", "native-ios/GatewayDemo/GatewayDemoUITests.swift", "native-ios/project-firebase-gateway-demo.yml"}
+              harness = {"native-ios/GatewayDemo/GatewayDemoHost.swift", "native-ios/GatewayDemo/GatewayDemoUITests.swift", "native-ios/project-firebase-gateway-demo.yml", "native-ios/GatewayDemo/gateway_readiness.py"}
               workflow = ".github/workflows/smart-pocket-native-cloud-integration.yml"
               native_only = bool(paths & harness) and paths <= (harness | {workflow})
               # Even a workflow edit must leave the Linux test implementation unchanged.
@@ -36,8 +36,8 @@ jobs:
                   current = open(workflow, encoding="utf-8").read()
                   linux = lambda x: x.split("  gateway-contracts:\n",1)[1].split("  actual-native-cloud-ui:\n",1)[0]
                   old, new = linux(previous), linux(current)
-                  new = new.replace("    needs: scope\n    if: needs.scope.outputs.native_harness_only != 'true'\n", "", 1)
-                  native_only = old == new
+                  scope_lines = "    needs: scope\n    if: needs.scope.outputs.native_harness_only != 'true'\n"
+                  native_only = old.replace(scope_lines, "", 1) == new.replace(scope_lines, "", 1)
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:
               print("native_harness_only="+str(native_only).lower(),file=out)
           print("Harness-only continuation:" ,native_only)
@@ -115,8 +115,6 @@ jobs:
           xcodegen generate --spec project-firebase-gateway-demo.yml
           udid="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; a=[v for k,vs in d.items() if "iOS-" in k and int(k.split("iOS-")[-1].split("-")[0]) >=26 for v in vs if v.get("isAvailable") and v["name"].startswith("iPhone")]; assert a; print(next((v for v in a if v["name"]=="iPhone 17 Pro"),a[0])["udid"])')"
           echo "DEVICE=$udid" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$udid" -b
-          xcodebuild -project SmartPocketGatewayDemo.xcodeproj -scheme SmartPocketGatewayDemo -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$RUNNER_TEMP/gateway-native-build" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build-for-testing
       - name: Submit actual shared cloud UI create/edit/delete via Firebase SDK owner + callable emulator
         run: |
           set -euo pipefail
@@ -124,10 +122,19 @@ jobs:
           export GCLOUD_PROJECT=demo-smart-pocket GOOGLE_CLOUD_PROJECT=demo-smart-pocket CI=true
           export XDG_CONFIG_HOME="$RUNNER_TEMP/sp-mac-gateway"
           unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS FIREBASE_CONFIG
+          # Official Firebase CLI discovery timeout (seconds). Intel runner previously
+          # exhausted 10s and started the UI despite no registered callable routes.
+          export FUNCTIONS_DISCOVERY_TIMEOUT=120
           export GATEWAY_ROOT="$PWD"
           cat > "$RUNNER_TEMP/native-cloud-acceptance.sh" <<'SH'
           set -euo pipefail
+          # Fail quickly on unavailable callable before paying for simulator boot/build.
+          python3 "$GATEWAY_ROOT/native-ios/GatewayDemo/gateway_readiness.py"
           cd "$GATEWAY_ROOT/native-ios"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcodebuild -project SmartPocketGatewayDemo.xcodeproj -scheme SmartPocketGatewayDemo -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/gateway-native-build" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build-for-testing
+          # Recheck after a long SDK build, including a non-mutating probe of the command route.
+          python3 "$GATEWAY_ROOT/native-ios/GatewayDemo/gateway_readiness.py"
           xcodebuild -project SmartPocketGatewayDemo.xcodeproj -scheme SmartPocketGatewayDemo -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/gateway-native-build" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/native-cloud.xcresult" -test-timeouts-enabled YES -default-test-execution-time-allowance 840 -maximum-test-execution-time-allowance 1000 -only-testing:SmartPocketGatewayUITests/GatewayDemoUITests/testActualSharedCloudCreateEditDelete test-without-building
           SH
           cd verification/gateway
