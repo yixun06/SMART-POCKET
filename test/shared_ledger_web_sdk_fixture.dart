@@ -65,10 +65,7 @@ void main() {
       );
       final auth = FirebaseAuth.instanceFor(app: app),
           db = FirebaseFirestore.instanceFor(app: app);
-      await stage(
-        'configure Auth emulator',
-        auth.useAuthEmulator('127.0.0.1', 9099, automaticHostMapping: false),
-      );
+      // Auth emulator is fixed before FlutterFire's initial auth-state wait.
       db.settings = const Settings(
         host: '127.0.0.1:8080',
         sslEnabled: false,
