@@ -36,9 +36,34 @@ import Foundation
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:expected,object:field)],timeout:60),.completed)
         let done=app.buttons["cloud.keyboard.done"];if done.exists && done.isHittable{done.tap()}
     }
-    private func reviewedConfirm(_ app:XCUIApplication){
-        let review=app.buttons["cloud.review"];XCTAssertTrue(review.waitForExistence(timeout:60));review.tap()
-        let confirm=app.alerts.buttons["Confirm online"];XCTAssertTrue(confirm.waitForExistence(timeout:60));confirm.tap()
+    private func attachScreen(_ app:XCUIApplication,_ name:String) {
+        let shot=XCTAttachment(screenshot:app.screenshot());shot.name=name;shot.lifetime = .keepAlways;add(shot)
+    }
+    // iOS 26+/XCTest exposes a SwiftUI alert action as accessibility wrapper
+    // and nested button, both with identical identifier, label and rectangle.
+    // Reject separate visible controls; then tap exactly one enabled leaf.
+    private func uniqueAction(_ query:XCUIElementQuery,identifier:String?=nil,label:String,timeout:Double=60) throws -> XCUIElement {
+        XCTAssertTrue(query.firstMatch.waitForExistence(timeout:timeout))
+        let matches=query.allElementsBoundByIndex
+        XCTAssertFalse(matches.isEmpty)
+        let actionable=matches.filter {$0.exists && $0.isEnabled && $0.isHittable}
+        let element=try XCTUnwrap(actionable.last)
+        let frame=element.frame
+        XCTAssertFalse(frame.isEmpty);XCTAssertEqual(element.label,label)
+        if let identifier {XCTAssertEqual(element.identifier,identifier)}
+        XCTAssertTrue(matches.allSatisfy {$0.label==label && $0.frame==frame && (identifier == nil || $0.identifier==identifier)},"Ambiguous action: distinct controls must not be tapped")
+        return element
+    }
+    private func reviewedConfirm(_ app:XCUIApplication,uid:String,unchanged:Double,stage:String) async throws {
+        let review=try uniqueAction(app.buttons.matching(identifier:"cloud.review"),identifier:"cloud.review",label:"Review")
+        review.tap()
+        let dialogs=app.alerts.matching(NSPredicate(format:"label == %@","Confirm cloud command"))
+        XCTAssertTrue(dialogs.firstMatch.waitForExistence(timeout:60));XCTAssertEqual(dialogs.count,1)
+        let alert=dialogs.firstMatch
+        let confirm=try uniqueAction(alert.buttons.matching(identifier:"cloud.confirm"),identifier:"cloud.confirm",label:"Confirm online")
+        let before=try await balance(uid);XCTAssertEqual(before,unchanged,"Opening the confirmation must not mutate the cloud balance")
+        attachScreen(app,"gateway-synthetic-"+stage+"-review")
+        confirm.tap()
     }
     private func balance(_ uid:String) async throws -> Double {
         let result=try await request(database+uid+"/accounts/cash",token:"owner")
@@ -59,16 +84,18 @@ import Foundation
         set(app,"cloud.amount","12.50");choose(app,"cloud.account","Fixture Cash");choose(app,"cloud.category","Fixture Food");set(app,"cloud.note","Gateway expense")
         // Review is not yet posting; prove unchanged balance before confirmation.
         let before=try await balance(f.uid);XCTAssertEqual(before,100)
-        reviewedConfirm(app);try await checkBalance(f.uid,87.5)
+        try await reviewedConfirm(app,uid:f.uid,unchanged:100,stage:"create");try await checkBalance(f.uid,87.5)
         XCTAssertTrue(app.staticTexts["Gateway expense"].waitForExistence(timeout:90))
-        let actions=app.buttons["Actions for Gateway expense"];XCTAssertTrue(actions.waitForExistence(timeout:60));actions.tap();app.buttons["Edit transaction"].tap()
-        set(app,"cloud.amount","15.00",clear:true);set(app,"cloud.note","Reviewed edit",clear:true);reviewedConfirm(app);try await checkBalance(f.uid,85)
+        attachScreen(app,"gateway-synthetic-after-create")
+        let actions=try uniqueAction(app.buttons.matching(NSPredicate(format:"label == %@","Actions for Gateway expense")),label:"Actions for Gateway expense");actions.tap();app.buttons["Edit transaction"].tap()
+        set(app,"cloud.amount","15.00",clear:true);set(app,"cloud.note","Reviewed edit",clear:true);try await reviewedConfirm(app,uid:f.uid,unchanged:87.5,stage:"edit");try await checkBalance(f.uid,85)
         XCTAssertTrue(app.staticTexts["Reviewed edit"].waitForExistence(timeout:90))
-        app.buttons["Actions for Reviewed edit"].tap();app.buttons["Delete transaction"].tap();reviewedConfirm(app);try await checkBalance(f.uid,100)
+        attachScreen(app,"gateway-synthetic-after-edit")
+        let editActions=try uniqueAction(app.buttons.matching(NSPredicate(format:"label == %@","Actions for Reviewed edit")),label:"Actions for Reviewed edit");editActions.tap();app.buttons["Delete transaction"].tap();try await reviewedConfirm(app,uid:f.uid,unchanged:85,stage:"delete");try await checkBalance(f.uid,100)
         let gone=NSPredicate(format:"exists == false");XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:gone,object:app.staticTexts["Reviewed edit"])],timeout:60),.completed)
         let data=try await request(database+f.uid+"/ledger_command_receipts",token:"owner")
         XCTAssertEqual((data["documents"] as? [Any])?.count,3)
         let tx=try await request(database+f.uid+"/transactions",token:"owner");XCTAssertTrue((tx["documents"] as? [Any] ?? []).isEmpty)
-        let shot=XCTAttachment(screenshot:app.screenshot());shot.name="gateway-synthetic-after-delete";shot.lifetime = .keepAlways;add(shot)
+        attachScreen(app,"gateway-synthetic-after-delete")
     }
 }
