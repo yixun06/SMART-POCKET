@@ -6,7 +6,45 @@ on:
 permissions:
   contents: read
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      native_harness_only: ${{ steps.classify.outputs.native_harness_only }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Only reuse Linux evidence for native test-harness-only commits
+        id: classify
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          before, event = os.environ.get("BEFORE",""), os.environ.get("EVENT","")
+          native_only = False
+          if event == "push" and before and subprocess.run(["git","cat-file","-e",before+"^{commit}"],capture_output=True).returncode == 0:
+              paths = set(subprocess.check_output(["git","diff","--name-only",before,"HEAD"],text=True).splitlines())
+              harness = {"native-ios/GatewayDemo/GatewayDemoHost.swift", "native-ios/GatewayDemo/GatewayDemoUITests.swift", "native-ios/project-firebase-gateway-demo.yml"}
+              workflow = ".github/workflows/smart-pocket-native-cloud-integration.yml"
+              native_only = bool(paths & harness) and paths <= (harness | {workflow})
+              # Even a workflow edit must leave the Linux test implementation unchanged.
+              if native_only and workflow in paths:
+                  previous = subprocess.check_output(["git","show",before+":"+workflow],text=True)
+                  current = open(workflow, encoding="utf-8").read()
+                  linux = lambda x: x.split("  gateway-contracts:\n",1)[1].split("  actual-native-cloud-ui:\n",1)[0]
+                  old, new = linux(previous), linux(current)
+                  new = new.replace("    needs: scope\n    if: needs.scope.outputs.native_harness_only != 'true'\n", "", 1)
+                  native_only = old == new
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              print("native_harness_only="+str(native_only).lower(),file=out)
+          print("Harness-only continuation:" ,native_only)
+          PY
   gateway-contracts:
+    needs: scope
+    if: needs.scope.outputs.native_harness_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -51,6 +89,7 @@ jobs:
           export SP_CATEGORY_METADATA=1
           firebase emulators:exec --project demo-smart-pocket --config verification/gateway/firebase.gateway-proof.json --only auth,firestore,functions 'python3 verification/gateway/rules_proof.py && python3 verification/gateway/flutter_workspace_e2e.py && python3 verification/gateway/callable_proof.py && python3 verification/gateway/client_integration.py'
   actual-native-cloud-ui:
+    needs: scope
     runs-on: macos-26-intel
     timeout-minutes: 85
     steps:
