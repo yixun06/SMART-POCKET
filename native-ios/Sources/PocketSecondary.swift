@@ -103,28 +103,15 @@ struct PocketCategoryGlyph: View {
     var custom: Data? = nil
     var tint: Color = PocketPalette.blue
     var size: CGFloat = 22
-    static let brands = ["shopee", "lazada", "pinduoduo", "temu", "taobao", "aliexpress"]
-    static func symbol(_ key: String) -> String {
-        let aliases = ["food":"fork.knife", "education":"graduationcap.fill", "health":"cross.case.fill",
-                       "bill":"doc.text.fill", "receipt_long":"receipt", "transport":"car.fill",
-                       "shopping":"bag.fill", "shopping_bag":"bag.fill", "cart":"cart.fill",
-                       "salary":"banknote.fill", "business":"briefcase.fill", "game":"gamecontroller.fill",
-                       "phone":"iphone", "home":"house.fill", "coffee":"cup.and.saucer.fill",
-                       "water":"drop.fill", "electric":"bolt.fill", "wifi":"wifi",
-                       "investment":"chart.line.uptrend.xyaxis", "work":"briefcase.fill",
-                       "tag":"tag.fill", "category":"square.grid.2x2.fill"]
-        let resolved = aliases[key.lowercased()] ?? key
-        return UIImage(systemName: resolved) != nil ? resolved : "tag.fill"
-    }
     var body: some View {
         Group {
             if let custom, let image = UIImage(data: custom) {
                 Image(uiImage: image).resizable().scaledToFit()
-            } else if Self.brands.contains(key.lowercased()),
-                      let image = pocketBundledImage(key.lowercased() + ".png", directory: "category_icons") {
+            } else if PocketCategoryIconCatalog.brands.contains(PocketCategoryIconCatalog.normalized(key)),
+                      let image = pocketBundledImage(PocketCategoryIconCatalog.normalized(key) + ".png", directory: "category_icons") {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
-                Image(systemName: Self.symbol(key)).font(.system(size: size * 0.8, weight: .semibold)).foregroundStyle(tint)
+                Image(systemName: PocketCategoryIconCatalog.symbol(key)).font(.system(size: size * 0.8, weight: .semibold)).foregroundStyle(tint)
             }
         }.frame(width: size, height: size).accessibilityHidden(true)
     }
@@ -269,9 +256,9 @@ struct PocketSecondaryEntry: Identifiable {
 }
 
 private enum SecondaryPalette {
-    static let indigo = Color(red: 0.26, green: 0.33, blue: 0.57)
-    static let ink = Color(red: 0.11, green: 0.23, blue: 0.32)
-    static let green = Color(red: 0.14, green: 0.52, blue: 0.38)
+    static let indigo = PocketPalette.adaptive(0x435592, 0xA9B9FF)
+    static let ink = PocketPalette.ink
+    static let green = PocketPalette.positive
     static let chart: [Color] = [indigo, .red, .blue, .purple, .gray, .orange]
     static let buckets = ["Daily Use", "Savings", "Investment"]
     static let types = ["Bank", "Ewallet", "Investment", "Cash"]
@@ -1428,7 +1415,6 @@ private struct SecondaryCloudFixturePanel: View {
 
 struct PocketSettingsScreen: View {
     var currency = "RM"
-    var onDarkMode: ((Bool) -> Void)? = nil
     var mode: Binding<Bool> = .constant(false)
     var onMode: ((Bool) -> String?)? = nil
     var monthlyBudgetMinor: Int64 = 0
@@ -1459,7 +1445,7 @@ struct PocketSettingsScreen: View {
     var onProfileSave: ((String) -> String?)? = nil
     @State private var localProfileName = "Smart Pocket"
     private var displayName: String { profileName ?? localProfileName }
-    @State private var dark = false
+    @AppStorage("smart-pocket-appearance") private var appearance = PocketAppearance.system
     private var lazy: Bool { mode.wrappedValue }
     private var monthlyBudget: Double { Double(monthlyBudgetMinor) / 100 }
     @State private var budgetError: String?
@@ -1527,15 +1513,19 @@ struct PocketSettingsScreen: View {
                     Text("Lazy expenses can use Savings when Daily Use is insufficient.")
                         .font(.caption).foregroundStyle(.secondary)
                     Divider()
-                    Toggle(isOn: $dark) {
-                        HStack {
-                            SecondaryIcon(name: "moon")
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Dark Mode").font(.subheadline.weight(.semibold))
-                                Text("Switch the app to a darker appearance.").font(.caption).foregroundStyle(.secondary)
-                            }
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            SecondaryIcon(name: "circle.lefthalf.filled")
+                            Text("Appearance").font(.subheadline.weight(.semibold))
+                            Spacer()
                         }
-                    }.tint(SecondaryPalette.indigo).onChange(of: dark) { onDarkMode?(dark) }
+                        Picker("Appearance", selection: $appearance) {
+                            ForEach(PocketAppearance.allCases) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }.pickerStyle(.segmented).accessibilityIdentifier("settings.appearance")
+                        Text("System follows your iPhone settings.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if personalMode {
                     section("Backup & Sync") {
@@ -1607,7 +1597,6 @@ struct PocketSettingsScreen: View {
                 }
             }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
         }
-        .preferredColorScheme(onDarkMode == nil && dark ? .dark : nil)
         .alert("Unavailable in Preview", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK") { notice = nil }
         } message: { Text(notice ?? "") }
@@ -1728,93 +1717,193 @@ private struct SecondaryProfileEditor: View {
 }
 
 private struct SecondaryCategoriesEditor: View {
+    @Environment(\.dismiss) private var dismiss
     @Binding var categories: [Stage1Category]
     let onSave: (Stage1Category) -> String?
     let onDelete: (UUID, UUID?) -> String?
-    @State private var draft = Stage1Category(id: UUID(), name: "", kind: .expense, icon: "tag")
-    @FocusState private var nameFocused: Bool
-    @State private var editing = false
+    @State private var search = ""
+    @State private var filter = "All"
+    @State private var editTarget: Stage1Category?
     @State private var deleteTarget: Stage1Category?
     @State private var error: String?
-    private let icons = ["tag", "fork.knife", "tram.fill", "cart.fill", "graduationcap.fill", "briefcase.fill", "building.columns", "doc.text", "cross.case.fill", "house.fill", "banknote.fill", "chart.line.uptrend.xyaxis"]
+
+    private var filtered: [Stage1Category] {
+        categories.filter { category in
+            (filter == "All" || category.kind.rawValue.lowercased() == filter.lowercased()) &&
+            (search.isEmpty || category.name.localizedCaseInsensitiveContains(search))
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
 
     var body: some View {
-        SecondarySheet(title: "Manage Categories", onKeyboardDone: { nameFocused = false }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Category icons will be used by shortcuts automatically.")
-                        .font(.caption).pocketSecondaryCard(tint: true)
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text("Category Name").font(.subheadline.weight(.semibold))
-                        TextField("Category Name", text: $draft.name).textFieldStyle(.roundedBorder)
-                            .focused($nameFocused).onSubmit { nameFocused = false }
-                        Picker("Type", selection: $draft.kind) {
-                            Text("Expense").tag(Stage1Kind.expense)
-                            Text("Income").tag(Stage1Kind.income)
-                        }
-                        Picker("Default Icon", selection: Binding(get: { draft.icon }, set: { chosen in
-                            draft.icon = chosen
-                            draft.customIconPNG = nil
-                        })) {
-                            ForEach(Array(Set(icons + PocketCategoryGlyph.brands + [draft.icon])).sorted(), id: \.self) { icon in
-                                HStack { PocketCategoryGlyph(key: icon); Text(icon) }.tag(icon)
-                            }
-                        }.pickerStyle(.navigationLink)
-                        PocketIconUpload(title: "Custom category icon", data: $draft.customIconPNG).id(draft.id)
-                        HStack {
-                            Button(editing ? "Save Category" : "Add Category") { save() }
-                                .buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
-                                .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            Button("Clear") { reset() }.buttonStyle(.glass)
-                        }
-                    }.pocketSecondaryCard()
-                    ForEach(categories) { category in
-                        HStack {
-                            PocketCategoryGlyph(key: category.icon, custom: category.customIconPNG, size: 34)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(category.name).font(.subheadline.bold())
-                                Text(category.kind.rawValue.uppercased()).font(.caption2).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Edit \(category.name)", systemImage: "pencil") {
-                                draft = category; editing = true
-                            }.labelStyle(.iconOnly).buttonStyle(.glass)
-                            Button("Delete \(category.name)", systemImage: "trash") { deleteTarget = category }
-                                .labelStyle(.iconOnly).buttonStyle(.glass)
-                        }.pocketSecondaryCard()
-                    }
-                }.padding(18)
-            }
-            .confirmationDialog("Delete category?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }), titleVisibility: .visible, presenting: deleteTarget) { target in
-                Button("Delete unused category", role: .destructive) { removeCategory(target.id, replacement: nil) }
-                ForEach(categories.filter { $0.kind == target.kind && $0.id != target.id }) { replacement in
-                    Button("Reassign to \(replacement.name) and delete") { removeCategory(target.id, replacement: replacement.id) }
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Category type", selection: $filter) {
+                        ForEach(["All", "Expense", "Income"], id: \.self) { Text($0).tag($0) }
+                    }.pickerStyle(.segmented).accessibilityIdentifier("categories.filter")
+                    Text("\(filtered.count) of \(categories.count) categories")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Cancel", role: .cancel) { deleteTarget = nil }
-            } message: { _ in
-                Text("Existing transactions are preserved. Choose a category of the same type to reassign history.")
+                if filtered.isEmpty {
+                    ContentUnavailableView("No categories found", systemImage: "magnifyingglass", description: Text("Try a different search or add a category."))
+                }
+                ForEach([Stage1Kind.expense, Stage1Kind.income], id: \.self) { kind in
+                    let matching = filtered.filter { $0.kind == kind }
+                    if !matching.isEmpty {
+                        Section(kind.rawValue.capitalized) {
+                            ForEach(matching) { category in
+                                HStack(spacing: 10) {
+                                    Button {
+                                        editTarget = category
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            PocketCategoryGlyph(key: category.icon, custom: category.customIconPNG, size: 29)
+                                                .frame(width: 44, height: 44)
+                                                .background(PocketPalette.lavender, in: RoundedRectangle(cornerRadius: 12))
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(category.name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                                Text(category.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }.contentShape(Rectangle())
+                                    }.buttonStyle(.borderless)
+                                        .accessibilityLabel("Edit \(category.name)")
+                                    Button("Delete \(category.name)", systemImage: "trash") {
+                                        deleteTarget = category
+                                    }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                                        .foregroundStyle(PocketPalette.negative).frame(minWidth: 44, minHeight: 44)
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                                }.padding(.vertical, 2)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Manage Categories")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search categories")
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Add Category", systemImage: "plus") {
+                        editTarget = Stage1Category(id: UUID(), name: "", kind: .expense, icon: "tag")
+                    }.accessibilityIdentifier("categories.add")
+                }
+            }
+        }
+        .sheet(item: $editTarget) { item in
+            SecondaryCategoryForm(draft: item, editing: categories.contains(where: { $0.id == item.id }), onSave: onSave)
+        }
+        .confirmationDialog("Delete category?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }), titleVisibility: .visible, presenting: deleteTarget) { target in
+            Button("Delete unused category", role: .destructive) { removeCategory(target.id, replacement: nil) }
+            ForEach(categories.filter { $0.kind == target.kind && $0.id != target.id }) { replacement in
+                Button("Reassign to \(replacement.name) and delete") { removeCategory(target.id, replacement: replacement.id) }
+            }
+            Button("Cancel", role: .cancel) { deleteTarget = nil }
+        } message: { target in
+            Text("Delete \(target.name)? Existing transactions are preserved. Choose a category of the same type to reassign history.")
+        }
+        .alert("Category not deleted", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK", role: .cancel) { error = nil }
+        } message: { Text(error ?? "") }
+    }
+
+    private func removeCategory(_ id: UUID, replacement: UUID?) {
+        deleteTarget = nil
+        error = onDelete(id, replacement)
+    }
+}
+
+private struct SecondaryCategoryForm: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: Stage1Category
+    let editing: Bool
+    let onSave: (Stage1Category) -> String?
+    @FocusState private var nameFocused: Bool
+    @State private var error: String?
+    private var iconKeys: [String] {
+        let options = PocketCategoryIconCatalog.choices.map { $0.key } + PocketCategoryIconCatalog.brands
+        return options.contains(draft.icon) ? options : [draft.icon] + options
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 12) {
+                        PocketCategoryGlyph(key: draft.icon, custom: draft.customIconPNG, size: 36)
+                            .frame(width: 60, height: 60)
+                            .background(PocketPalette.lavender, in: RoundedRectangle(cornerRadius: 16))
+                        VStack(alignment: .leading) {
+                            Text(draft.name.isEmpty ? "Category preview" : draft.name).font(.headline)
+                            Text(draft.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 5)
+                    TextField("Category Name", text: $draft.name).focused($nameFocused)
+                    Picker("Type", selection: $draft.kind) {
+                        Text("Expense").tag(Stage1Kind.expense)
+                        Text("Income").tag(Stage1Kind.income)
+                    }
+                }
+                Section("Icon") {
+                    NavigationLink {
+                        ScrollView {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 12)], spacing: 12) {
+                                ForEach(iconKeys, id: \.self) { icon in
+                                    Button {
+                                        draft.icon = icon
+                                        draft.customIconPNG = nil
+                                    } label: {
+                                        VStack(spacing: 6) {
+                                            PocketCategoryGlyph(key: icon, size: 28)
+                                            Text(PocketCategoryIconCatalog.title(icon)).font(.caption2).foregroundStyle(.primary)
+                                                .multilineTextAlignment(.center)
+                                        }.frame(maxWidth: .infinity, minHeight: 68)
+                                            .background(draft.icon == icon && draft.customIconPNG == nil ? PocketPalette.lavender : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                                            .overlay(alignment: .topTrailing) {
+                                                if draft.icon == icon && draft.customIconPNG == nil {
+                                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(PocketPalette.blue).font(.caption)
+                                                }
+                                            }
+                                    }.buttonStyle(.plain)
+                                        .accessibilityLabel(PocketCategoryIconCatalog.title(icon))
+                                        .accessibilityAddTraits(draft.icon == icon && draft.customIconPNG == nil ? .isSelected : [])
+                                }
+                            }.padding(16)
+                        }.navigationTitle("Choose an icon").navigationBarTitleDisplayMode(.inline)
+                            .background(PocketPalette.canvas)
+                    } label: {
+                        HStack {
+                            Text("Default icon")
+                            Spacer()
+                            Text(draft.customIconPNG != nil ? "Custom image" : PocketCategoryIconCatalog.title(draft.icon))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    PocketIconUpload(title: "Custom category icon", data: $draft.customIconPNG)
+                }
+                Section {
+                    Button(editing ? "Save Category" : "Add Category") {
+                        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let problem = onSave(draft) { error = problem }
+                        else { dismiss() }
+                    }.disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
+            .navigationTitle(editing ? "Edit category" : "New category")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { nameFocused = false } }
             }
             .alert("Category not saved", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
         }
-    }
-
-    private func save() {
-        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let problem = onSave(draft) { error = problem; return }
-        reset()
-    }
-
-    private func removeCategory(_ id: UUID, replacement: UUID?) {
-        deleteTarget = nil
-        if let problem = onDelete(id, replacement) { error = problem; return }
-        if draft.id == id { reset() }
-    }
-
-    private func reset() {
-        draft = .init(id: UUID(), name: "", kind: .expense, icon: "tag")
-        editing = false
     }
 }
 

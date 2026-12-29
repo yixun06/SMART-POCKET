@@ -571,12 +571,17 @@ final class PreviewUITests: XCTestCase {
         for _ in 0..<4 where !manage.isHittable { app.swipeUp() }
         XCTAssertTrue(manage.isHittable)
         manage.tap()
+        XCTAssertFalse(app.textFields["Category Name"].exists, "The list should not show a permanent creation form")
+        let newCategory = app.buttons["categories.add"]
+        XCTAssertTrue(newCategory.waitForExistence(timeout: 8))
+        newCategory.tap()
         let name = app.textFields["Category Name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap(); name.typeText("Coffee Test")
         XCTAssertEqual(name.value as? String, "Coffee Test")
         dismissAccountEntryKeyboard(app)
-        let add = app.buttons["Add Category"]
+        let add = app.buttons["Add Category"].firstMatch
+        for _ in 0..<5 where !add.isHittable { app.swipeUp() }
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         XCTAssertTrue(add.isEnabled)
         add.tap()
@@ -811,11 +816,76 @@ final class PreviewUITests: XCTestCase {
     }
 
     @MainActor
+    func testPersonalAppearanceAndCategoryListPreview() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-stage1-test-suite", "UIPolish." + UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        func openSettings() {
+            app.tabBars.buttons["Settings"].tap()
+            XCTAssertTrue(app.buttons["settings.Manage Categories"].waitForExistence(timeout: 8))
+        }
+        func chooseAppearance(_ title: String) {
+            let control = app.segmentedControls["settings.appearance"]
+            for _ in 0..<8 where !control.isHittable { app.swipeUp() }
+            XCTAssertTrue(control.isHittable)
+            let option = control.buttons[title]
+            XCTAssertTrue(option.exists)
+            option.tap()
+            XCTAssertTrue(option.isSelected)
+        }
+        func previewCategories(_ suffix: String) {
+            openSettings()
+            let row = app.buttons["settings.Manage Categories"]
+            for _ in 0..<5 where !row.isHittable { app.swipeDown() }
+            XCTAssertTrue(row.isHittable)
+            row.tap()
+            let nav = app.navigationBars["Manage Categories"]
+            XCTAssertTrue(nav.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.textFields["Category Name"].exists)
+            capture("ui-categories-" + suffix)
+            let add = app.buttons["categories.add"]
+            XCTAssertTrue(add.waitForExistence(timeout: 8))
+            add.tap()
+            XCTAssertTrue(app.textFields["Category Name"].waitForExistence(timeout: 8))
+            capture("ui-new-category-" + suffix)
+            app.navigationBars["New category"].buttons["Cancel"].tap()
+            nav.buttons["Close"].tap()
+        }
+        openSettings()
+        chooseAppearance("Light")
+        capture("ui-settings-light")
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(app.buttons["Operating mode"].waitForExistence(timeout: 5))
+        capture("ui-home-light")
+        app.tabBars.buttons["Accounts"].tap()
+        capture("ui-accounts-light")
+        previewCategories("light")
+        openSettings()
+        chooseAppearance("Dark")
+        capture("ui-settings-dark")
+        app.tabBars.buttons["Home"].tap()
+        capture("ui-home-dark")
+        app.tabBars.buttons["Accounts"].tap()
+        capture("ui-accounts-dark")
+        previewCategories("dark")
+        // The local preference is independent of the ledger and persists on relaunch.
+        app.terminate()
+        app.launch()
+        openSettings()
+        let control = app.segmentedControls["settings.appearance"]
+        for _ in 0..<8 where !control.isHittable { app.swipeUp() }
+        XCTAssertTrue(control.buttons["Dark"].isSelected)
+        chooseAppearance("System")
+    }
+
+    @MainActor
     func testLazyEntryInDarkAppearance() {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
                                 "-smart-pocket-native-parity-lazy", "YES",
-                                "-smart-pocket-native-parity-dark", "YES"]
+                                "-smart-pocket-appearance", "dark"]
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
         // Allow transient simulator system banners to clear before captures.
@@ -1021,7 +1091,7 @@ final class PreviewUITests: XCTestCase {
     @MainActor
     func testAccountsAndGoalsDarkAppearance() {
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-native-parity-dark", "YES", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage1Dark." + UUID().uuidString]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-smart-pocket-appearance", "dark", "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Stage1Dark." + UUID().uuidString]
         app.launch()
         let accounts = app.tabBars.buttons["Accounts"]
         XCTAssertTrue(accounts.waitForExistence(timeout: 15))

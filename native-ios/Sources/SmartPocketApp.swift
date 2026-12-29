@@ -26,6 +26,19 @@ enum PocketPalette {
     }
 }
 
+enum PocketAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
 enum PocketAccount: String, Codable, CaseIterable, Identifiable {
     case bank = "Maybank Savings"
     case cash = "Cash"
@@ -71,10 +84,10 @@ enum PocketCategory: String, Codable, CaseIterable, Identifiable {
     }
     var foreground: Color {
         switch self {
-        case .education, .gadget: Color.cyan
+        case .education, .gadget: PocketPalette.adaptive(0x0E7490, 0x67D5EA)
         case .salary: PocketPalette.positive
-        case .food: Color.orange
-        case .game: Color.pink
+        case .food: PocketPalette.adaptive(0xA34A0A, 0xFFBB76)
+        case .game: PocketPalette.adaptive(0xAA245B, 0xFF9FC8)
         default: PocketPalette.blue
         }
     }
@@ -103,6 +116,7 @@ func ringgit(_ minorUnits: Int) -> String {
 
 @main
 struct SmartPocketApp: App {
+    @AppStorage("smart-pocket-appearance") private var appearance = PocketAppearance.system
     var body: some Scene {
         WindowGroup {
             Group {
@@ -113,6 +127,7 @@ struct SmartPocketApp: App {
                 #endif
             }
             .tint(PocketPalette.blue)
+            .preferredColorScheme(appearance.scheme)
             #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
             .onOpenURL { GoogleDeviceAcceptanceConfiguration.handle($0) }
             #endif
@@ -262,7 +277,6 @@ struct PocketTabs: View {
     @State private var storageError: String?
     @AppStorage("smart-pocket-native-parity-lazy") private var legacyLazyMode = false
     private var lazyMode: Bool { ledger?.lazyMode ?? legacyLazyMode }
-    @AppStorage("smart-pocket-native-parity-dark") private var isDark = false
     @State private var selection = Destination.home
     private var tabSelection: Binding<Destination> {
         Binding(get: { selection }, set: { next in
@@ -593,7 +607,6 @@ struct PocketTabs: View {
 
     private var settingsScreen: some View {
         PocketSettingsScreen(
-            onDarkMode: { isDark = $0 },
             mode: Binding(get: { lazyMode }, set: { _ in }),
             onMode: switchMode,
             monthlyBudgetMinor: ledger?.budgetMinor(for: .now) ?? 0,
@@ -626,23 +639,7 @@ struct PocketTabs: View {
             Tab(value: Destination.home) {
                 NavigationStack {
                     dashboard
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button(lazyMode ? "LAZY" : "DETAILED") { modal = .operatingMode }
-                                    .font(.caption.weight(.bold))
-                                    .accessibilityLabel("Operating mode")
-                            }
-                            ToolbarItem(placement: .topBarTrailing) {
-                                if let onPersonalSignOut {
-                                    Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", action: onPersonalSignOut)
-                                        .labelStyle(.iconOnly)
-                                } else {
-                                    Button("Preview information", systemImage: "rectangle.portrait.and.arrow.right") { modal = .previewInfo }
-                                        .labelStyle(.iconOnly)
-                                }
-                            }
-                        }
+                        .toolbar(.hidden, for: .navigationBar)
                 }
             } label: { tabLabel("Home", selection == .home ? "house.fill" : "house") }
             Tab(value: Destination.accounts) {
@@ -707,7 +704,6 @@ struct PocketTabs: View {
                     .buttonStyle(.borderedProminent).padding()
             }
         }
-        .preferredColorScheme(isDark ? .dark : nil)
         .fullScreenCover(isPresented: $showingLedger) {
             NavigationStack {
                 PocketLedger(entries: entries) { ledgerEdit = $0 }
@@ -795,7 +791,23 @@ struct PocketTabs: View {
 
     private var dashboard: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 27) {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    Button { modal = .operatingMode } label: {
+                        Label(lazyMode ? "Lazy" : "Detailed", systemImage: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }.buttonStyle(.glass)
+                        .accessibilityLabel("Operating mode")
+                    Spacer()
+                    if let onPersonalSignOut {
+                        Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", action: onPersonalSignOut)
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    } else {
+                        Button("Preview information", systemImage: "rectangle.portrait.and.arrow.right") { modal = .previewInfo }
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
+                }.foregroundStyle(PocketPalette.blue)
                 VStack(alignment: .leading, spacing: 13) {
                     Text("Total Liquid Assets").font(.subheadline.weight(.medium)).foregroundStyle(PocketPalette.muted)
                     Text(ringgit(balance)).font(.system(.largeTitle, design: .default, weight: .bold)).monospacedDigit()
@@ -818,9 +830,8 @@ struct PocketTabs: View {
                             let palette = PocketCategory(rawValue: category?.name ?? "") ?? .other
                             Button { modal = .runShortcut(shortcut.id) } label: {
                                 VStack(spacing: 6) {
-                                    Image(systemName: category?.icon ?? "tag")
-                                        .font(.system(size: 21, weight: .medium))
-                                        .foregroundStyle(palette.foreground)
+                                    PocketCategoryGlyph(key: category?.icon ?? "tag", custom: category?.customIconPNG,
+                                                        tint: palette.foreground, size: 32)
                                         .frame(width: 53, height: 53)
                                         .background(palette.tint, in: Circle())
                                     Text(shortcut.label).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
@@ -1244,7 +1255,11 @@ private struct PocketTransactionSheet: View {
                 }
             }
             Button { showingCategories = true } label: {
-                Label(selectedCategory?.name ?? "Select category", systemImage: selectedCategory?.icon ?? "tag")
+                Label {
+                    Text(selectedCategory?.name ?? "Select category")
+                } icon: {
+                    PocketCategoryGlyph(key: selectedCategory?.icon ?? "tag", custom: selectedCategory?.customIconPNG)
+                }
                     .frame(maxWidth: .infinity)
             }.buttonStyle(.glass).accessibilityIdentifier("transaction.category.manage")
             Text(kind == .income ? "Income goes to Savings" : "Expenses use Daily Use accounts")
@@ -1379,7 +1394,7 @@ private struct PocketShortcutListRow: View {
                         Text(accountDescription).font(.caption2).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 } icon: {
-                    Image(systemName: category?.icon ?? "tag").foregroundStyle(PocketPalette.blue)
+                    PocketCategoryGlyph(key: category?.icon ?? "tag", custom: category?.customIconPNG, size: 30)
                 }
             }
             .buttonStyle(.plain)
@@ -1530,7 +1545,11 @@ private struct PocketShortcutReview: View {
 
     private var reviewSection: some View {
         Section("Review transaction") {
-            Label(shortcut.label, systemImage: category.icon)
+            Label {
+                Text(shortcut.label)
+            } icon: {
+                PocketCategoryGlyph(key: category.icon, custom: category.customIconPNG, size: 30)
+            }
             Text(ringgit(Int(shortcut.minor))).font(.largeTitle.weight(.bold)).monospacedDigit()
             Text(reviewSubtitle).foregroundStyle(.secondary)
         }
