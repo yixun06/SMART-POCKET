@@ -143,8 +143,8 @@ struct GatewayComposerRequest:Identifiable {
     @ViewBuilder private var noteAndScheduleFields:some View {
             if [.addTransaction,.editTransaction,.opening,.adjustment,.valuation,.recurring].contains(action){TextField("Note",text:$note).focused($keyboardFocus).accessibilityIdentifier("cloud.note")}
             if [.addTransaction,.editTransaction].contains(action){DatePicker("Date",selection:$date);if oldSplit{Text("Existing split is preserved; amount/account cannot be changed here.").font(.caption)}}
-            if action == .budget{DatePicker("Budget month",selection:$date,displayedComponents:.date).disabled(request.row != nil)}
-            if action == .recurring{DatePicker("Start",selection:$start,displayedComponents:.date);DatePicker("End",selection:$end,displayedComponents:.date);TextField("Interval (days)",text:$interval).keyboardType(.numberPad);Toggle("Active",isOn:$active);Text("Malaysia business day. Native does not auto-run occurrences.").font(.caption)}
+            if action == .budget{DatePicker("Budget month",selection:$date,displayedComponents:.date).environment(\.timeZone,TimeZone(identifier:"Asia/Kuala_Lumpur")!).disabled(request.row != nil)}
+            if action == .recurring{DatePicker("Start",selection:$start,displayedComponents:.date).environment(\.timeZone,TimeZone(identifier:"Asia/Kuala_Lumpur")!);DatePicker("End",selection:$end,displayedComponents:.date).environment(\.timeZone,TimeZone(identifier:"Asia/Kuala_Lumpur")!);TextField("Interval (days)",text:$interval).keyboardType(.numberPad);Toggle("Active",isOn:$active);Text("Malaysia business day. Native does not auto-run occurrences.").font(.caption)}
     }
     @ViewBuilder private var reviewNotes:some View {
             if [.deleteTransaction,.archiveAccount,.deleteAccount,.archiveCategory,.deleteCategory,.deleteBudget,.deleteShortcut,.pauseRecurring].contains(action){Text("Server will verify current revision, references and business rules. This command cannot silently rewrite history.").font(.footnote)}
@@ -231,6 +231,6 @@ struct GatewayComposerRequest:Identifiable {
     }
 }
 private extension DateFormatter{
-    static var cloudMonth:DateFormatter{let f=DateFormatter();f.dateFormat="yyyy-MM";f.locale=Locale(identifier:"en_US_POSIX");f.timeZone=TimeZone(identifier:"Asia/Kuala_Lumpur");return f}
+    static var cloudMonth:DateFormatter{let f=DateFormatter();f.dateFormat="yyyy-MM";f.calendar=Calendar(identifier:.gregorian);f.locale=Locale(identifier:"en_US_POSIX");f.timeZone=TimeZone(identifier:"Asia/Kuala_Lumpur");return f}
 }
 #endif

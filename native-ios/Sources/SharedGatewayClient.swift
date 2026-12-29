@@ -61,7 +61,7 @@ struct SharedGatewayClient {
         do {
             let (payload,response)=try await session.data(for:request)
             guard identity()==original else { return .init(outcome:.unknown,reason:"sessionChanged") }
-            guard let response=response as? HTTPURLResponse,
+            guard payload.count <= 1_000_000, let response=response as? HTTPURLResponse,
                   let json=try JSONSerialization.jsonObject(with:payload) as? [String:Any] else {
                 return .init(outcome:.unknown,reason:"checkReceipt")
             }
