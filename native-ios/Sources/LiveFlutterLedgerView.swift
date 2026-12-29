@@ -66,8 +66,9 @@ struct LiveFlutterLedgerView: View {
         return label(row.key.collection)
     }
     private func money(_ row: FlutterReadRow) -> String? {
-        guard row.issues.isEmpty else { return nil }
-        let key = row.key.collection == .accounts ? "balance" : row.key.collection == .assetProfiles ? "total_asset" : "amount"
+        guard row.issues.isEmpty, row.key.collection != .assetProfiles else { return nil }
+        // asset_profiles is the old derived display cache, never another balance.
+        let key = row.key.collection == .accounts ? "balance" : "amount"
         guard let amount = row.fields[key] as? NSNumber,
               let decimal = Decimal(string: amount.stringValue, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
         return decimal.formatted(.currency(code: "MYR").locale(Locale(identifier: "en_MY")))
@@ -111,6 +112,7 @@ struct LiveFlutterLedgerView: View {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(rowTitle(row))
+                                    if row.key.collection == .assetProfiles {Text("Derived profile cache, not another account balance").font(.caption).foregroundStyle(.secondary)}
                                     if (row.key.collection == .accounts || row.key.collection == .categories), row.fields["archived"] as? Bool == true {
                                         Text("Archived - retained for history").font(.caption).foregroundStyle(.secondary)
                                     }
