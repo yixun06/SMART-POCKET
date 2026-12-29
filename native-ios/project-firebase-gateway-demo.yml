@@ -1,0 +1,81 @@
+name: SmartPocketGatewayDemo
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  transitivelyLinkDependencies: false
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk.git
+    exactVersion: 13.3.0
+settings:
+  base:
+    SUPPORTED_PLATFORMS: iphonesimulator
+    SWIFT_VERSION: "5.0"
+targets:
+  SmartPocketGatewayDemo:
+    type: application
+    platform: iOS
+    sources:
+      - GatewayDemo/GatewayDemoHost.swift
+      - Sources/Stage1Ledger.swift
+      - Sources/FlutterCloudBackup.swift
+      - Sources/MonthlyReportPDF.swift
+      - Sources/NativeBackupDocument.swift
+      - Sources/FirebaseFlutterBackupSource.swift
+      - Sources/FlutterReadProjection.swift
+      - Sources/GoogleDeviceAcceptancePolicy.swift
+      - Sources/LiveLedgerDraftStore.swift
+      - Sources/LiveFlutterLedgerView.swift
+      - Sources/SharedAccountChoicePolicy.swift
+      - Sources/SharedLedgerCommandContract.swift
+      - Sources/SharedGatewayClient.swift
+      - Sources/LiveGatewayCommandService.swift
+      - Sources/LiveGatewayComposer.swift
+    info:
+      path: GatewayDemo-Info.plist
+      properties:
+        FirebaseAppDelegateProxyEnabled: false
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            "127.0.0.1":
+              NSExceptionAllowsInsecureHTTPLoads: true
+    dependencies:
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.gatewaydemo
+        GENERATE_INFOPLIST_FILE: NO
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.1.0"
+        OTHER_LDFLAGS: "$(inherited) -ObjC"
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+          ENABLE_DEBUG_DYLIB: NO
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG SMART_POCKET_FIREBASE_BACKUP SMART_POCKET_LIVE_READ_TRIAL SMART_POCKET_SHARED_GATEWAY_EMULATOR"
+  SmartPocketGatewayUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - GatewayDemo/GatewayDemoUITests.swift
+    dependencies:
+      - target: SmartPocketGatewayDemo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.gatewaydemo.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  SmartPocketGatewayDemo:
+    build:
+      targets:
+        SmartPocketGatewayDemo: all
+    test:
+      config: Debug
+      targets: [SmartPocketGatewayUITests]

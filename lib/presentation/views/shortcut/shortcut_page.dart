@@ -196,7 +196,7 @@ class _ShortcutsPageState extends State<ShortcutsPage> {
     final shortcut = context.watch<ShortcutController>();
     final category = context.watch<CategoryController>();
     final tx = context.watch<TransactionController>();
-    final accounts = tx.accounts.map((e) => Map<String, dynamic>.from(e)).toList(growable: false);
+    final accounts = tx.activeAccountChoices.where((a) => (a["type"] ?? "").toString().toLowerCase() != "investment" && (a["kind"] ?? "").toString().toLowerCase() != "investment").map((e) => Map<String, dynamic>.from(e)).toList(growable: false);
 
     final cats = category.categories.where((e) => e.type == _type).toList();
     if (_categoryId == null && cats.isNotEmpty) _categoryId = cats.first.id;
@@ -427,6 +427,10 @@ class _ShortcutsPageState extends State<ShortcutsPage> {
                   ),
                   onTap: () async {
                     final messenger = ScaffoldMessenger.of(context);
+                    if (tx.choiceScope.needsReview) {
+                      messenger.showSnackBar(const SnackBar(content: Text("Account data requires review.")));
+                      return;
+                    }
                     String? accountId;
                     String? lazyCategoryTag;
                     if (!isLazyMode) {
@@ -442,22 +446,29 @@ class _ShortcutsPageState extends State<ShortcutsPage> {
                           return;
                         }
                         accountId = (s.defaultAccountId ?? '').trim().isEmpty
-                            ? _defaultAccountId(tx.accounts)
+                            ? _defaultAccountId(accounts)
                             : s.defaultAccountId;
                       }
+                      if (accountId != null && !accounts.any((a) => (a["_id"] ?? a["id"]).toString() == accountId)) {
+                        messenger.showSnackBar(const SnackBar(content: Text("Please confirm a new active default account.")));
+                        return;
+                      }
                       if (accountId == null) {
-                        accountId = await _pickAccountId(context, tx.accounts);
+                        accountId = await _pickAccountId(context, accounts);
                         if (accountId == null) return;
                       }
                     } else {
                       if (s.useDefaultAccount) {
                         final defaultId = (s.defaultAccountId ?? '').trim().isEmpty
-                            ? _defaultAccountId(tx.accounts)
+                            ? _defaultAccountId(accounts)
                             : s.defaultAccountId;
-                        lazyCategoryTag = _tagByAccountId(tx.accounts, defaultId);
+                        lazyCategoryTag = s.defaultPoolTag ?? _tagByAccountId(accounts, defaultId);
+                        if (lazyCategoryTag == null && const ["virtual_daily_use_wallet","virtual_savings_pool","virtual_investment_pool"].contains(defaultId)) {
+                          lazyCategoryTag = _poolTagByAccountId(accounts, defaultId);
+                        }
                         if (lazyCategoryTag == null) {
                           final hasDailyUseDefault = _hasPrimaryInTag(
-                            tx.accounts,
+                            accounts,
                             LazyModeConfig.expensePrimaryCategory,
                           );
                           if (hasDailyUseDefault) {

@@ -77,16 +77,48 @@ class _SettingsPageState extends State<SettingsPage> {
             _section(
               title: 'Account Settings',
               children: [
-                _navTile(
-                  icon: CupertinoIcons.mail,
-                  title: 'Change Email',
-                  onTap: _openChangeEmailDialog,
-                ),
-                _navTile(
-                  icon: CupertinoIcons.lock,
-                  title: 'Change Password',
-                  onTap: _openChangePasswordDialog,
-                ),
+                if (auth.canChangeEmail)
+                  _navTile(
+                    icon: CupertinoIcons.mail,
+                    title: 'Change Email',
+                    onTap: _openChangeEmailDialog,
+                  ),
+                if (!auth.canChangeEmail)
+                  const ListTile(
+                    leading: Icon(CupertinoIcons.person_crop_circle),
+                    title: Text('Identity managed by your sign-in provider'),
+                    subtitle: Text(
+                      'Manage your provider email in your provider account. Smart Pocket cannot change a Google password or link a provider here.',
+                    ),
+                  ),
+                if (auth.canChangeEmail)
+                  _navTile(
+                    icon: CupertinoIcons.checkmark_circle,
+                    title: 'Check verified email',
+                    onTap: () async {
+                      final uid = auth.currentUserId;
+                      if (uid == null || auth.isLoading) return;
+                      final messenger = ScaffoldMessenger.of(context);
+                      final ok = await auth.refreshVerifiedEmail(uid);
+                      if (!mounted) return;
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Profile matches the email verified by Firebase.'
+                                : auth.errorMessage ??
+                                      'Verification has not completed.',
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                if (auth.canChangePassword)
+                  _navTile(
+                    icon: CupertinoIcons.lock,
+                    title: 'Change Password',
+                    onTap: _openChangePasswordDialog,
+                  ),
                 SwitchListTile(
                   contentPadding: const EdgeInsets.symmetric(
                     horizontal: 16,
@@ -738,6 +770,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _openChangeEmailDialog() async {
     final auth = context.read<AuthenticationController>();
+    final ownerUid = auth.currentUserId;
+    if (ownerUid == null || auth.isLoading) return;
     final emailCtrl = TextEditingController();
     final currentPwdCtrl = TextEditingController();
     final formKey = GlobalKey<FormState>();
@@ -812,6 +846,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (ok != true) return;
 
     final changed = await auth.changeEmail(
+      ownerUid: ownerUid,
       newEmail: emailCtrl.text.trim(),
       currentPassword: currentPwdCtrl.text,
     );
@@ -820,7 +855,7 @@ class _SettingsPageState extends State<SettingsPage> {
       SnackBar(
         content: Text(
           changed
-              ? 'Verification email sent to new address. Please verify to complete email change.'
+              ? 'Open the link at your new email, then tap Check verified email. Your profile has not changed yet.'
               : (auth.errorMessage ?? 'Failed to change email'),
         ),
       ),
@@ -829,6 +864,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _openChangePasswordDialog() async {
     final auth = context.read<AuthenticationController>();
+    final ownerUid = auth.currentUserId;
+    if (ownerUid == null || auth.isLoading) return;
     final currentPwdCtrl = TextEditingController();
     final newPwdCtrl = TextEditingController();
     final confirmPwdCtrl = TextEditingController();
@@ -912,6 +949,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (ok != true) return;
 
     final changed = await auth.changePassword(
+      ownerUid: ownerUid,
       currentPassword: currentPwdCtrl.text,
       newPassword: newPwdCtrl.text,
     );

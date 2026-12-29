@@ -4,7 +4,7 @@ import CoreFoundation
 // Read-only projection, deliberately independent of Stage1Ledger and its write commands.
 // Composite IDs are the document path, not a UUID generated during backup import.
 enum FlutterReadCollection: String, CaseIterable, Hashable {
-    case accounts, transactions, categories, assetProfiles = "asset_profiles", budgets, shortcuts
+    case accounts, transactions, categories, assetProfiles = "asset_profiles", budgets, shortcuts, recurringPlans = "recurring_plans"
 }
 struct FlutterReadKey: Hashable { let uid: String; let collection: FlutterReadCollection; let documentID: String }
 struct FlutterReadRow {
@@ -27,7 +27,7 @@ struct FlutterReadRow {
         case .transactions: monetary = ["amount"]
         case .assetProfiles: monetary = ["total_asset"]
         case .categories: monetary = []
-        case .budgets, .shortcuts: monetary = ["amount"]
+        case .budgets, .shortcuts, .recurringPlans: monetary = ["amount"]
         }
         for field in monetary {
             guard let n = fields[field] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),

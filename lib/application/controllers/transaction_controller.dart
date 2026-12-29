@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/utils/constants.dart';
+import '../../core/utils/account_choice_scope.dart';
 import '../../core/models/allocation_result.dart';
 import '../../core/models/transaction_model.dart';
 import '../../data/services/account_service.dart';
@@ -29,6 +30,8 @@ class TransactionController extends ChangeNotifier {
 
   List<TransactionModel> recent = [];
   List<Map<String, dynamic>> accounts = [];
+  AccountChoiceScope get choiceScope => accountChoiceScope(accounts);
+  List<Map<String, dynamic>> get activeAccountChoices => choiceScope.active;
 
   double monthlyIncome = 0.0;
   double monthlyExpense = 0.0;
@@ -84,7 +87,7 @@ class TransactionController extends ChangeNotifier {
     bool excludeInvestment = true,
   }) {
     final target = _normalizeTag(tag);
-    final list = accounts.map((e) => Map<String, dynamic>.from(e)).where((a) {
+    final list = activeAccountChoices.map((e) => Map<String, dynamic>.from(e)).where((a) {
       final aTag = _normalizeTag((a[AccountFields.tag] ?? '').toString());
       if (aTag != target) return false;
       if (!excludeInvestment) return true;
@@ -323,8 +326,13 @@ class TransactionController extends ChangeNotifier {
     }
 
     try {
+      if (choiceScope.needsReview || !activeAccountChoices.any((a) => accountChoiceID(a) == accountId && ordinaryAccountSource(a))) {
+        errorMessage = "Choose an active ordinary account; review mixed or archived records.";
+        notifyListeners();
+        return false;
+      }
       if (type == 'expense') {
-        final selected = accounts.cast<Map<String, dynamic>>().firstWhere(
+        final selected = activeAccountChoices.cast<Map<String, dynamic>>().firstWhere(
           (a) => (a['_id'] ?? a[CommonFields.id]).toString() == accountId,
           orElse: () => <String, dynamic>{},
         );
@@ -396,15 +404,15 @@ class TransactionController extends ChangeNotifier {
     }
 
     try {
-      final from = accounts.cast<Map<String, dynamic>>().firstWhere(
+      final from = activeAccountChoices.cast<Map<String, dynamic>>().firstWhere(
         (a) => (a['_id'] ?? a[CommonFields.id]).toString() == fromAccountId,
         orElse: () => <String, dynamic>{},
       );
-      final to = accounts.cast<Map<String, dynamic>>().firstWhere(
+      final to = activeAccountChoices.cast<Map<String, dynamic>>().firstWhere(
         (a) => (a['_id'] ?? a[CommonFields.id]).toString() == toAccountId,
         orElse: () => <String, dynamic>{},
       );
-      if (from.isEmpty) {
+      if (from.isEmpty || !ordinaryAccountSource(from)) {
         errorMessage = 'Source account not found';
         notifyListeners();
         return false;

@@ -310,7 +310,7 @@ class _AddTransactionPageState extends State<AddTransactionPage> {
     }
     final isTransfer = _type == 'transfer';
 
-    final allAccounts = tx.accounts
+    final allAccounts = tx.activeAccountChoices
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
     final categories = cat.categories.where((c) => c.type == _type).toList();
@@ -386,7 +386,7 @@ class _AddTransactionPageState extends State<AddTransactionPage> {
     ];
 
     final enabled =
-        !_submitting &&
+        !tx.choiceScope.needsReview && !_submitting &&
         _canSubmit(
           isTransfer: isTransfer,
           hasAccount: hasAccount,
@@ -417,6 +417,8 @@ class _AddTransactionPageState extends State<AddTransactionPage> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                 children: [
+                  if (tx.choiceScope.needsReview)
+                    const Padding(padding: EdgeInsets.only(bottom: 12), child: Text('Account data requires review before recording.')),
                   Container(
                     decoration: BoxDecoration(
                       color: colors.surfaceContainerHigh,
@@ -477,7 +479,7 @@ class _AddTransactionPageState extends State<AddTransactionPage> {
                             _accountId,
                           );
                           if (_isInvestmentAccount(selected)) {
-                            final candidates = tx.accounts
+                            final candidates = tx.activeAccountChoices
                                 .map((e) => Map<String, dynamic>.from(e as Map))
                                 .where((a) => !_isInvestmentAccount(a))
                                 .where((a) => _accountIdOf(a).isNotEmpty)
@@ -609,7 +611,8 @@ class _AddTransactionPageState extends State<AddTransactionPage> {
                     Text('SOURCE ACCOUNT', style: _labelStyle(context)),
                     const SizedBox(height: 8),
                     DropdownButtonFormField<String>(
-                      initialValue: _accountId,
+                      key: ValueKey<String>("source:"+(_accountId??"")+sourceIds.join("|")),
+                       initialValue: _accountId,
                       isExpanded: true,
                       decoration: _inputDeco(),
                       items: sourcePool
@@ -642,7 +645,8 @@ class _AddTransactionPageState extends State<AddTransactionPage> {
                     Text('DESTINATION ACCOUNT', style: _labelStyle(context)),
                     const SizedBox(height: 8),
                     DropdownButtonFormField<String>(
-                      initialValue: _toAccountId,
+                      key: ValueKey<String>("destination:"+(_toAccountId??"")+destinationIds.join("|")),
+                       initialValue: _toAccountId,
                       isExpanded: true,
                       decoration: _inputDeco(),
                       items: destinationPool

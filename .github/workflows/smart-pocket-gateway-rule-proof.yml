@@ -1,0 +1,40 @@
+name: Trusted ledger gateway rule proof (synthetic only)
+on:
+  push:
+    branches: [feature/trusted-ledger-gateway-rule-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.9.2'
+      - name: Verify exact legacy Flutter allocation and mode mapping against synthetic source
+        run: |
+          set -euo pipefail
+          python3 verification/lazy-parity/generate.py "$RUNNER_TEMP/sp-lazy-fixture.dart"
+          dart "$RUNNER_TEMP/sp-lazy-fixture.dart"
+      - name: Verify no direct client writes under candidate gateway rules, demo emulator only
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/firebase-emulator" firebase-tools@15.0.0
+          export PATH="$RUNNER_TEMP/firebase-emulator/node_modules/.bin:$PATH"
+          export GCLOUD_PROJECT=demo-smart-pocket GOOGLE_CLOUD_PROJECT=demo-smart-pocket CI=true
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/sp-config"
+          unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS
+          cd verification/gateway
+          npm install --prefix functions --ignore-scripts --no-audit --no-fund
+          firebase emulators:exec --project demo-smart-pocket --config firebase.gateway-proof.json --only auth,firestore,functions 'node backup_manifest_proof.js && node allocation_parity_proof.js && TZ=America/Los_Angeles node recurring_date_proof.js && TZ=Asia/Tokyo node recurring_date_proof.js && python3 rules_proof.py && python3 callable_proof.py'

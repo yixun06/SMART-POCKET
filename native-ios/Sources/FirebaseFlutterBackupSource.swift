@@ -95,6 +95,10 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     private let auth: Auth
     private let firestore: Firestore
     private let isolatedEmulator: Bool
+    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR
+    private var fixtureOwner: String?
+    private var fixtureGoogleSubject: String?
+    #endif
 
     private init(auth: Auth, firestore: Firestore, isolatedEmulator: Bool) {
         self.auth = auth
@@ -183,11 +187,17 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
             try signOut()
             throw FlutterCloudBackupError.sessionChanged
         }
+        #if SMART_POCKET_SHARED_GATEWAY_EMULATOR
+        fixtureOwner = expectedUID; fixtureGoogleSubject = expectedGoogleSubject
+        #endif
         return result.user.uid
     }
     #endif
 
     func signOut() throws {
+        #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR
+        fixtureOwner = nil; fixtureGoogleSubject = nil
+        #endif
         #if SMART_POCKET_PERSONAL_IOS || (DEBUG && targetEnvironment(simulator) && SMART_POCKET_LIVE_READ_TRIAL)
         endFlutterReadTrial()
         #endif
@@ -306,6 +316,57 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
               currentUID == config.policy.expectedFirebaseUID else { throw FlutterCloudBackupError.sessionChanged }
         try beginRead(expectedUID: config.policy.expectedFirebaseUID,
                       expectedGoogleSubject: config.policy.expectedGoogleProviderUID, onUpdate: onUpdate)
+    }
+    #endif
+    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR
+    /// Separate demo build only, using the very same shared collection listener.
+    var sharedCommandDemoEnabled: Bool { verifiedDemoIdentity() != nil }
+    private func verifiedDemoIdentity() -> GatewayIdentity? {
+        guard isolatedEmulator, auth.app?.options.projectID == Self.demoProject,
+              let uid=fixtureOwner, let subject=fixtureGoogleSubject, subject.hasPrefix("fixture-google-"),
+              currentUID == uid, auth.currentUser?.providerData.contains(where:{ $0.providerID == GoogleAuthProvider.id && $0.uid == subject }) == true else { return nil }
+        return .init(uid:uid,generation:readProjection.generation.uuidString)
+    }
+    func beginDemoSharedLedgerRead(onUpdate: @escaping (FlutterReadProjection) -> Void) throws {
+        guard let identity=verifiedDemoIdentity(), let subject=fixtureGoogleSubject else {throw FlutterCloudBackupError.sessionChanged}
+        try beginRead(expectedUID:identity.uid,expectedGoogleSubject:subject,onUpdate:onUpdate)
+    }
+    func demoCommandService(journal: LiveGatewayJournal) throws -> LiveGatewayCommandService {
+        guard verifiedDemoIdentity()?.uid == journal.owner else {throw FlutterCloudBackupError.sessionChanged}
+        let client=SharedGatewayClient(identity:{ [weak self] in self?.verifiedDemoIdentity() },verifiedToken:{ [weak self] in
+            guard let self, let before=self.verifiedDemoIdentity(),let user=self.auth.currentUser else {return nil}
+            let token=try await user.getIDToken()
+            guard self.verifiedDemoIdentity()==before else {return nil}
+            return .init(identity:before,value:token)
+        })
+        return .init(client:client,journal:journal,actor:{ [weak self] in self?.verifiedDemoIdentity()?.uid },refreshVerified:{[weak self] route in
+            guard let self,let before=self.verifiedDemoIdentity(),self.readProjection.owner==before.uid else {return false}
+            do {
+                // Fresh server reads (not listeners/cache) before an explicit submission.
+                // Gateway transaction still performs authoritative revisions/invariants.
+                let required:[FlutterReadCollection]
+                switch route {
+                case .ledger,.lazyPreview,.lazyPost:required=[.accounts,.transactions,.categories]
+                case .category,.categoryMetadata:required=[.categories]
+                case .balance,.accountLifecycle,.assetProjection,.backupPreview:required=[.accounts]
+                case .budget:required=[.budgets]
+                case .shortcut:required=[.shortcuts,.categories,.accounts]
+                case .recurringPlan:required=[.recurringPlans,.categories,.accounts]
+                }
+                for collection in required {
+                    let rows=try await self.firestore.collection("users").document(before.uid).collection(collection.rawValue)
+                        .order(by:FieldPath.documentID()).limit(to:FlutterReadProjection.cap+1).getDocuments(source:.server)
+                    guard self.verifiedDemoIdentity()==before,!rows.metadata.isFromCache,!rows.metadata.hasPendingWrites,
+                          rows.documents.count<=FlutterReadProjection.cap else {return false}
+                    let mapped=rows.documents.compactMap {FlutterReadRow(uid:before.uid,collection:collection,documentID:$0.documentID,fields:$0.data())}
+                    guard mapped.count==rows.documents.count else {return false}
+                    self.readProjection.accept(generation:self.readProjection.generation,currentUID:before.uid,collection:collection,
+                        cache:false,pending:false,rows:mapped,observedAt:.now)
+                }
+                self.readObserver?(self.readProjection)
+                return self.verifiedDemoIdentity()==before
+            } catch {return false}
+        })
     }
     #endif
     #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_LIVE_READ_TRIAL

@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/utils/constants.dart';
+import '../../core/utils/account_choice_scope.dart';
 import '../../core/models/investment_pnl_point.dart';
 
 class AccountService {
@@ -448,9 +449,13 @@ class AccountService {
   }) async {
     final normalizedTarget = _normalizeTag(tag);
     final snap = await _accounts(uid).get();
+    final scope = accountChoiceScope(snap.docs.map((d) => {...d.data(), 'docId': d.id}).toList());
+    if (scope.needsReview) throw StateError('Account data requires review.');
+    final eligibleIds = scope.active.map(accountChoiceID).toSet();
 
     final filtered = snap.docs
         .where((d) {
+          if (!eligibleIds.contains(d.id)) return false;
           final m = d.data();
           final accountTag = _normalizeTag(
             (m[AccountFields.tag] ?? '').toString(),
