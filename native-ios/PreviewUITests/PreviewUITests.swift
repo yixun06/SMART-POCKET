@@ -580,11 +580,14 @@ final class PreviewUITests: XCTestCase {
         name.tap(); name.typeText("Coffee Test")
         XCTAssertEqual(name.value as? String, "Coffee Test")
         dismissAccountEntryKeyboard(app)
-        let add = app.buttons["Add Category"].firstMatch
-        for _ in 0..<5 where !add.isHittable { app.swipeUp() }
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
-        XCTAssertTrue(add.isEnabled)
-        add.tap()
+        let saveCategory = app.buttons["categories.save"]
+        XCTAssertTrue(saveCategory.waitForExistence(timeout: 10))
+        XCTAssertTrue(saveCategory.isEnabled && saveCategory.isHittable)
+        saveCategory.tap()
+        XCTAssertTrue(app.buttons["Edit Coffee Test"].waitForExistence(timeout: 20),
+                      "The newly saved row must be visible before relaunch.")
+        XCTAssertFalse(app.navigationBars["New category"].exists)
+        capture("ui-saved-category")
         app.navigationBars["Manage Categories"].buttons["Close"].tap()
         app.terminate(); app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))

@@ -1885,19 +1885,21 @@ private struct SecondaryCategoryForm: View {
                     }
                     PocketIconUpload(title: "Custom category icon", data: $draft.customIconPNG)
                 }
-                Section {
-                    Button(editing ? "Save Category" : "Add Category") {
-                        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let problem = onSave(draft) { error = problem }
-                        else { dismiss() }
-                    }.disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
             }
             .navigationTitle(editing ? "Edit category" : "New category")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        nameFocused = false
+                        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let problem = onSave(draft) { error = problem }
+                        else { dismiss() }
+                    }
+                    .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("categories.save")
+                }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { nameFocused = false } }
             }
             .alert("Category not saved", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
