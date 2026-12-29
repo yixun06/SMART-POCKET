@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart' hide Action, Route;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:smart_pocket/main.dart' as actual_app;
 import 'package:http/http.dart' as http;
 import 'package:smart_pocket/demo_gateway/app.dart';
@@ -69,6 +71,28 @@ class FixtureApi extends DemoGatewayApi {
 }
 
 void main() {
+  setUp(() {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+  });
+  tearDown(() {
+    SharedPreferencesAsyncPlatform.instance = null;
+  });
+  test(
+    'fixture journal opens exact saved command only under original identity',
+    () async {
+      final j = FixtureJournal();
+      final p = Proposal(Route.transaction, {
+        'owner': 'fake-one',
+        'operation': 'demo-one',
+      }, 'Fixture');
+      await j.save(p);
+      expect((await FixtureJournal().load('fake-one')).single.bytes, p.bytes);
+      expect(await j.load('fake-two'), isEmpty);
+      await j.remove(p);
+      expect(await j.load('fake-one'), isEmpty);
+    },
+  );
   testWidgets(
     'real main selects the isolated emulator before Firebase initialization',
     (t) async {

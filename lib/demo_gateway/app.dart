@@ -182,8 +182,7 @@ class _WorkspaceState extends State<DemoWorkspaceView> {
       lines.add('Server-proposed allocation, in order:');
       for (final id in q['deductionOrder']) {
         lines.add(
-          '${name('accounts', id)}: RM ' +
-              (q['allocation'][id] / 100).toStringAsFixed(2),
+          '${name('accounts', id)}: RM ${(q['allocation'][id] / 100).toStringAsFixed(2)}',
         );
       }
       for (final warning in q['fallbackWarnings']) {
