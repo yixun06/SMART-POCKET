@@ -28,8 +28,8 @@ enum SharedAccountChoicePolicy {
         func review() -> SharedAccountChoiceProjection { .init(active:[],requiresReview:true,history:rows) }
         for row in rows {
             guard !row.docID.isEmpty,seen.insert(row.docID).inserted,
-                  row.storedID==nil||row.storedID==row.docID,row.balanceMinor>=0,
-                  !row.archived||row.balanceMinor==0 else { return review() }
+                  row.storedID == nil || row.storedID == row.docID,row.balanceMinor>=0,
+                  !row.archived || row.balanceMinor == 0 else { return review() }
             if let tag=known[row.docID]{
                 guard row.tag.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()==tag else{return review()}
                 legacy.append(row)
@@ -38,7 +38,7 @@ enum SharedAccountChoicePolicy {
                 real.append(row)
             }
         }
-        guard real.isEmpty||!legacy.contains(where:{$0.balanceMinor != 0}) else{return review()}
+        guard real.isEmpty || !legacy.contains(where:{$0.balanceMinor != 0}) else{return review()}
         return .init(active:(real.isEmpty ? legacy : real).filter{!$0.archived},requiresReview:false,history:rows)
     }
 }
