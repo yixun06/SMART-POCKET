@@ -9,7 +9,21 @@ import * as core from "firebase/app";
 import * as auth from "firebase/auth";
 import * as firestore from "firebase/firestore";
 window.firebase_core=core;
-window.firebase_auth=auth;
+const instances = new WeakMap();
+window.firebase_auth = {...auth, initializeAuth(app, options) {
+  if (app.options.projectId !== "demo-smart-pocket") throw new Error("Demo only");
+  if (instances.has(app)) return instances.get(app);
+  // Browser test is an isolated iframe; real Firebase Auth defaults use
+  // IndexedDB and popup/redirect persistence. For this emulator fixture only,
+  // initialize in memory and connect before the FlutterFire auth-state wait.
+  const instance = auth.initializeAuth(app, {
+    persistence: auth.inMemoryPersistence,
+    errorMap: options?.errorMap
+  });
+  auth.connectAuthEmulator(instance, "http://127.0.0.1:9099", {disableWarnings:true});
+  instances.set(app, instance);
+  return instance;
+}};
 window.firebase_firestore=firestore;
 JS
 "$work/node_modules/.bin/esbuild" "$work/load.js" --bundle --platform=browser --format=iife --outfile="$work/firebase-sdk.js"
