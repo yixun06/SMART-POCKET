@@ -6,12 +6,13 @@ config="$root/firebase.emulator.json"
 candidate="$root/native-ios"
 cd "$root"
 
-export PREFLIGHT_GOOGLE_ONLY=0
+export PREFLIGHT_GOOGLE_ONLY=0 PREFLIGHT_LIVE_READ_TRIAL=0
 case "$#:$*" in
   0:) export PREFLIGHT_HOST_ONLY=0 ;;
   1:--host-only) export PREFLIGHT_HOST_ONLY=1 ;;
+  1:--live-read-trial) export PREFLIGHT_HOST_ONLY=0 PREFLIGHT_LIVE_READ_TRIAL=1 ;;
   1:--google-only) export PREFLIGHT_HOST_ONLY=0 PREFLIGHT_GOOGLE_ONLY=1 ;;
-  *) echo "Usage: bash native-ios/firebase-emulator-preflight.sh [--host-only | --google-only]" >&2; exit 2 ;;
+  *) echo "Usage: bash native-ios/firebase-emulator-preflight.sh [--host-only | --google-only | --live-read-trial]" >&2; exit 2 ;;
 esac
 
 # Reject inherited configuration that conflicts with this isolated demo.
@@ -46,7 +47,9 @@ if actual != expected:
     sys.exit("Emulator preflight requires the checkout rules and fixed loopback bindings.")
 PY
 if [[ -e "$candidate/LocalFirebase/GoogleService-Info.plist" ||
-      -L "$candidate/LocalFirebase/GoogleService-Info.plist" ]]; then
+      -L "$candidate/LocalFirebase/GoogleService-Info.plist" ||
+      -e "$candidate/LocalFirebase/GoogleDeviceAcceptance.plist" ||
+      -L "$candidate/LocalFirebase/GoogleDeviceAcceptance.plist" ]]; then
   echo "Use an emulator checkout without a candidate SDK plist." >&2
   exit 1
 fi
@@ -85,7 +88,16 @@ fi
 # Generate the dedicated project and its host plist in a temporary directory.
 project_dir="$work/project"
 mkdir -p "$project_dir"
-cp "$candidate/project-firebase-emulator.yml" "$project_dir/project.yml"
+project=SmartPocketFirebaseEmulator
+spec=project-firebase-emulator.yml
+if [[ "$PREFLIGHT_LIVE_READ_TRIAL" == 1 ]]; then
+  project=SmartPocketFirebaseLiveReadTrial
+  spec=project-firebase-live-read-trial.yml
+  swiftc -parse-as-library "$candidate/Sources/FlutterReadProjection.swift" "$candidate/Sources/LiveLedgerDraftStore.swift" \
+    "$candidate/Verification/FlutterReadProjectionTrial.swift" -o "$work/projection-checks"
+  "$work/projection-checks"
+fi
+cp "$candidate/$spec" "$project_dir/project.yml"
 for directory in Sources PreviewUITests FirebaseEmulatorPreflight; do
   ln -s "$candidate/$directory" "$project_dir/$directory"
 done
@@ -93,8 +105,8 @@ done
 
 xcrun simctl bootstatus "$DEVICE" -b
 build_args=(
-  -project "$project_dir/SmartPocketFirebaseEmulator.xcodeproj"
-  -scheme SmartPocketFirebaseEmulator -configuration Debug
+  -project "$project_dir/$project.xcodeproj"
+  -scheme "$project" -configuration Debug
   -destination "platform=iOS Simulator,id=$DEVICE"
   -derivedDataPath "$work/build"
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual
@@ -104,6 +116,9 @@ xcodebuild "${build_args[@]}" build-for-testing
 test_case=testLatestBackupOwnerRulesAndLocalRestore
 if [[ "$PREFLIGHT_GOOGLE_ONLY" == 1 ]]; then
   test_case=testSeededGoogleProviderKeepsOriginalUIDAndOwnerBoundary
+fi
+if [[ "$PREFLIGHT_LIVE_READ_TRIAL" == 1 ]]; then
+  test_case=testLiveReadProjectionSyntheticOwnerSwitch
 fi
 xcodebuild "${build_args[@]}" \
   -parallel-testing-enabled NO -test-timeouts-enabled YES \

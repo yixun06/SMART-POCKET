@@ -132,12 +132,14 @@ private struct PersonalPocketRoot: View {
     @State private var notice: String?
     @State private var busy = false
     @State private var confirming = false
+    @State private var showingLiveLedger = false
 
     var body: some View {
         Group {
             if let source, let store, let snapshot, source.currentUID == snapshot.ownerUID {
                 PocketTabs(personalStore: store, initialPersonalSnapshot: snapshot,
-                           verifiedPersonalUID: { source.currentUID }, onPersonalSignOut: signOut)
+                           verifiedPersonalUID: { source.currentUID }, onPersonalSignOut: signOut,
+                           onOpenLiveLedger: { showingLiveLedger = true })
                     .id(snapshot.ownerUID)
             } else {
                 NavigationStack {
@@ -147,6 +149,7 @@ private struct PersonalPocketRoot: View {
                             if uid == nil {
                                 Button("Sign in with Google", action: signIn)
                             } else {
+                                Button("Open live Flutter ledger") { showingLiveLedger = true }
                                 Button("Preview latest Flutter backup", action: loadPreview)
                                 Button("Sign out", role: .destructive, action: signOut)
                             }
@@ -176,6 +179,11 @@ private struct PersonalPocketRoot: View {
         }
         .overlay {
             if scenePhase != .active { Color(uiColor: .systemBackground).ignoresSafeArea().accessibilityHidden(true) }
+        }
+        .sheet(isPresented: $showingLiveLedger) {
+            if let source, let uid, source.currentUID == uid {
+                LiveFlutterLedgerView(source: source, ownerUID: uid)
+            } else { ContentUnavailableView("Sign in again", systemImage: "lock") }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, let uid, source?.currentUID != uid { signOut() }
@@ -227,6 +235,7 @@ private struct PersonalPocketRoot: View {
 
     private func signOut() {
         // Lock the visible ledger even if the provider sign-out reports failure.
+        showingLiveLedger = false
         snapshot = nil; preview = nil; uid = nil; store = nil; confirming = false
         do { try source?.signOut(); notice = nil }
         catch { notice = "Ledger locked. Google sign-out reported an error; sign in again to continue." }
@@ -257,6 +266,7 @@ struct PocketTabs: View {
     var initialPersonalSnapshot: Stage1PersonalSnapshot? = nil
     var verifiedPersonalUID: (() -> String?)? = nil
     var onPersonalSignOut: (() -> Void)? = nil
+    var onOpenLiveLedger: (() -> Void)? = nil
     @State private var personalSnapshot: Stage1PersonalSnapshot?
     @State private var ledger: Stage1Ledger?
     @State private var storageError: String?
@@ -280,11 +290,13 @@ struct PocketTabs: View {
     init(personalStore: Stage1PersonalStore? = nil,
          initialPersonalSnapshot: Stage1PersonalSnapshot? = nil,
          verifiedPersonalUID: (() -> String?)? = nil,
-         onPersonalSignOut: (() -> Void)? = nil) {
+         onPersonalSignOut: (() -> Void)? = nil,
+         onOpenLiveLedger: (() -> Void)? = nil) {
         self.personalStore = personalStore
         self.initialPersonalSnapshot = initialPersonalSnapshot
         self.verifiedPersonalUID = verifiedPersonalUID
         self.onPersonalSignOut = onPersonalSignOut
+        self.onOpenLiveLedger = onOpenLiveLedger
     }
 
     private var entries: [PocketEntry] {
@@ -614,6 +626,7 @@ struct PocketTabs: View {
             onBackupRestore: restoreNativeBackup,
             personalMode: personalStore != nil,
             onPersonalSignOut: onPersonalSignOut,
+            onOpenLiveLedger: onOpenLiveLedger,
             onUploadIcons: iconUploadAction,
             onDownloadIcons: iconDownloadAction,
             profileName: ledger?.profileName ?? "Smart Pocket",
