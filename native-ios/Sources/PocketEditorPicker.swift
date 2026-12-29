@@ -108,7 +108,7 @@ struct PocketChoiceLink: View {
 
     @ViewBuilder var body: some View {
         let current = options.first { $0.id == selected?.uuidString }
-        NavigationLink {
+        PocketBoundedChoice {
             PocketEditorPicker(title: title, prompt: "Search " + title.lowercased(), options: options,
                                selectedID: selected?.uuidString ?? "", prefix: identifier + ".option.") { option in
                 if let id = UUID(uuidString: option.id) { set(id) }
@@ -130,4 +130,87 @@ private struct PocketChoiceClear: View {
     @Environment(\.dismiss) private var dismiss
     let clear: () -> Void
     var body: some View { Button("Clear") { clear(); dismiss() } }
+}
+
+/// The list scrolls inside one detent. Adding accounts never grows the sheet.
+/// Respect the device's available height (e.g. smaller screens or keyboard)
+/// while capping its height on large devices.
+struct PocketPickerHeight: CustomPresentationDetent {
+    static func height(in context: Context) -> CGFloat? {
+        min(context.dynamicTypeSize.isAccessibilitySize ? 600 : 500,
+            context.maxDetentValue * (context.dynamicTypeSize.isAccessibilitySize ? 0.76 : 0.65))
+    }
+}
+struct PocketPickerViewport<Content: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    @ViewBuilder let content: Content
+    var body: some View {
+        NavigationStack {
+            content.toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+            }
+        }
+        .presentationDetents([.custom(PocketPickerHeight.self)])
+        .presentationContentInteraction(.scrolls)
+        .presentationCompactAdaptation(.sheet)
+        .presentationDragIndicator(.visible)
+    }
+}
+struct PocketBoundedChoice<Destination: View, Label: View>: View {
+    @State private var open = false
+    @ViewBuilder let destination: () -> Destination
+    @ViewBuilder let label: () -> Label
+    var body: some View {
+        Button { open = true } label: { label() }
+            .sheet(isPresented: $open) { PocketPickerViewport { destination() } }
+    }
+}
+struct PocketFormAction {
+    var title = "Save"
+    let identifier: String
+    let valid: Bool
+    let perform: () -> Void
+}
+private enum PocketDraftPrompt { case save, cancel }
+
+/// Only the affirmative alert callback can invoke perform/cancel; the first
+/// tap only sets presentation state. The editor cannot be swiped away.
+struct PocketDraftActions: ViewModifier {
+    @State private var prompt: PocketDraftPrompt?
+    let action: PocketFormAction?
+    let cancel: () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let action {
+            content
+                .interactiveDismissDisabled()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { prompt = .cancel }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(action.title) { prompt = .save }
+                            .disabled(!action.valid)
+                            .accessibilityIdentifier(action.identifier)
+                    }
+                }
+                .alert(prompt == .cancel ? "Discard this draft?" :
+                    (action.title == "Review" ? "Review this update?" : "Save this draft?"),
+                    isPresented: Binding(get: { prompt != nil }, set: { if !$0 { prompt = nil } }),
+                    presenting: prompt) { intent in
+                        if intent == .cancel {
+                            Button("Discard Changes", role: .destructive, action: cancel)
+                        } else {
+                            Button(action.title == "Review" ? "Continue to Review" : "Confirm Save") {
+                                if action.valid { action.perform() }
+                            }
+                        }
+                        Button("Keep Editing", role: .cancel) {}
+                    } message: { intent in
+                        if intent == .cancel { Text("Close this editor without saving your changes.") }
+                        else if action.title == "Review" { Text("Continue to the investment update review. No value has been changed.") }
+                        else { Text("Confirm to submit this edit. Keep Editing leaves it unchanged.") }
+                    }
+        } else { content }
+    }
 }

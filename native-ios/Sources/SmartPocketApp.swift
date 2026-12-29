@@ -1193,29 +1193,23 @@ private struct PocketTransactionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(PocketPalette.canvas, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .modifier(PocketDraftActions(action: PocketFormAction(identifier: lazyMode && !editing ? "Add " + kind.rawValue : "Save Transaction",
+                valid: cents != nil && (kind != .transfer || account != target) && (kind == .transfer || selectedCategory != nil),
+                perform: saveTransaction), cancel: { dismiss() }))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: saveTransaction)
-                        .accessibilityIdentifier(lazyMode && !editing ? "Add " + kind.rawValue : "Save Transaction")
-                        .disabled(cents == nil || (kind == .transfer && account == target) || (kind != .transfer && selectedCategory == nil))
-                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") { focusedField = nil }
                 }
             }
             .sheet(isPresented: $showingCategories) {
-                NavigationStack {
+                PocketPickerViewport {
                     PocketEditorPicker(title: "Categories", prompt: "Search categories",
                                        options: availableCategories.map(PocketEditorChoice.category), selectedID: selectedCategoryID?.uuidString ?? "",
                                        prefix: "transaction.category.option.") { choice in
                         if let id = UUID(uuidString: choice.id) { selectedCategoryID = id }
                     }
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showingCategories = false } } }
-                }.presentationDragIndicator(.visible)
+                }
             }
             .onChange(of: kind) { _, value in
                 if selectedCategory == nil {
@@ -1282,7 +1276,7 @@ private struct PocketTransactionSheet: View {
         let choices = name == "Destination" ? accounts : accounts.filter { $0.type.lowercased() != "investment" }
         let selected = choices.first(where: { $0.id == selection.wrappedValue })
         let title = name == "Destination" || kind == .income ? "Destination Account" : "Source Account"
-        return NavigationLink {
+        return PocketBoundedChoice {
             PocketEditorPicker(title: title, prompt: "Search accounts", options: choices.map { row in
                 PocketEditorChoice(id: row.id.uuidString, title: row.name, group: row.type,
                                    provider: row.provider, type: row.type, logo: row.providerLogoPNG)
@@ -1473,9 +1467,8 @@ private struct PocketShortcutEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.visible, for: .navigationBar)
             .scrollDismissesKeyboard(.interactively)
+            .modifier(PocketDraftActions(action: PocketFormAction(identifier: "Save Shortcut", valid: canSave, perform: save), cancel: { dismiss() }))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).accessibilityIdentifier("Save Shortcut").disabled(!canSave) }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { focus = nil } }
             }
             .alert("Unable to save shortcut", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) { error = nil } } message: { Text(error ?? "") }

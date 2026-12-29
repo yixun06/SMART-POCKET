@@ -371,12 +371,18 @@ struct PocketAccountsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 13) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(lazyMode ? "Assets" : "My Accounts").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Text("Manage your money").font(.subheadline).foregroundStyle(.secondary)
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(lazyMode ? "Assets" : "My Accounts").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        Text("Manage your money").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !lazyMode {
+                        Button("Add Account", systemImage: "plus", action: newAccount)
+                            .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
                 }
-                summary
-                allocation
+                if lazyMode { summary; allocation }
                 if lazyMode {
                     ForEach(SecondaryPalette.buckets, id: \.self) { name in
                         VStack(alignment: .leading, spacing: 7) {
@@ -391,13 +397,6 @@ struct PocketAccountsScreen: View {
                         }.pocketSecondaryCard()
                     }
                 } else {
-                    HStack {
-                        Text("Your Accounts").font(.headline)
-                        Spacer()
-                        Button("Add Account", systemImage: "plus", action: newAccount)
-                            .font(.subheadline.weight(.semibold))
-                            .buttonStyle(.glass)
-                    }
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
                             ForEach(filters, id: \.key) { item in
@@ -425,6 +424,8 @@ struct PocketAccountsScreen: View {
                     }
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
                     .clipShape(RoundedRectangle(cornerRadius: 18))
+                    summary
+                    allocation
                 }
             }.padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
         }.background(PocketPalette.canvas)
@@ -559,13 +560,6 @@ struct PocketAccountsScreen: View {
     }
 }
 
-private struct PocketFormAction {
-    var title = "Save"
-    let identifier: String
-    let valid: Bool
-    let perform: () -> Void
-}
-
 private struct SecondarySheet<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
@@ -581,16 +575,11 @@ private struct SecondarySheet<Content: View>: View {
                 .scrollDismissesKeyboard(.interactively)
                 .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
                 .toolbarBackground(.visible, for: .navigationBar)
+                .modifier(PocketDraftActions(action: submit, cancel: { dismiss() }))
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        if submit != nil { Button("Cancel") { dismiss() } }
-                        else { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) }
-                    }
-                    if let submit {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(submit.title, action: submit.perform)
-                                .disabled(!submit.valid)
-                                .accessibilityIdentifier(submit.identifier)
+                    if submit == nil {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
                         }
                     }
                     ToolbarItemGroup(placement: .keyboard) {
@@ -657,7 +646,7 @@ private struct SecondaryAccountEditor: View {
                     Toggle("Primary account for this tag", isOn: $account.isPrimary)
                 }
                 Section(account.type == "Bank" ? "Malaysia Provider" : "Provider") {
-                    NavigationLink {
+                    PocketBoundedChoice {
                         PocketEditorPicker(title: "Choose Provider", prompt: "Search providers", options: candidates.map { name in
                             PocketEditorChoice(id: name, title: name,
                                 group: name == "Other" ? "Custom" : account.type,
@@ -673,7 +662,9 @@ private struct SecondaryAccountEditor: View {
                     } label: {
                         HStack(spacing: 12) {
                             PocketProviderAvatar(provider: account.provider, type: account.type, custom: account.providerLogoPNG)
-                            Text(account.provider == "Other" && !customProvider.isEmpty ? customProvider : account.provider)
+                            Text(account.provider == "Other" && !customProvider.isEmpty ? customProvider : account.provider).foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "chevron.down").font(.footnote).foregroundStyle(.secondary)
                         }.frame(minHeight: 44)
                     }.accessibilityIdentifier("account.provider.choose")
                     if account.provider == "Other" || !candidates.contains(account.provider) {
@@ -689,13 +680,8 @@ private struct SecondaryAccountEditor: View {
             .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .scrollDismissesKeyboard(.interactively)
+            .modifier(PocketDraftActions(action: PocketFormAction(identifier: "Save Account", valid: !cannotSave, perform: saveAccount), cancel: { dismiss() }))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: saveAccount)
-                        .accessibilityIdentifier("Save Account")
-                        .disabled(cannotSave)
-                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") { focusedField = nil }
@@ -1769,6 +1755,7 @@ private struct SecondaryCategoriesEditor: View {
     let onSave: (Stage1Category) -> String?
     let onDelete: (UUID, UUID?) -> String?
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
     @State private var filter = "All"
     @State private var editTarget: Stage1Category?
     @State private var deleteTarget: Stage1Category?
@@ -1783,52 +1770,76 @@ private struct SecondaryCategoriesEditor: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
+            VStack(spacing: 0) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                        TextField("Search categories", text: $search)
+                            .focused($searchFocused).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.search).onSubmit { searchFocused = false }
+                            .accessibilityIdentifier("categories.search")
+                        if !search.isEmpty {
+                            Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                                .labelStyle(.iconOnly).foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44)
+                        }
+                    }
+                    .padding(.horizontal, 12).frame(minHeight: 44)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                     Picker("Category type", selection: $filter) {
                         ForEach(["All", "Expense", "Income"], id: \.self) { Text($0).tag($0) }
                     }.modifier(PocketEditorAdaptivePicker()).accessibilityIdentifier("categories.filter")
-                    Text("\(filtered.count) of \(categories.count) categories")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
+                .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 8)
+                List {
                 if filtered.isEmpty {
                     ContentUnavailableView("No categories found", systemImage: "magnifyingglass", description: Text("Try a different search or add a category."))
                 }
                 ForEach([Stage1Kind.expense, Stage1Kind.income], id: \.self) { kind in
                     let matching = filtered.filter { $0.kind == kind }
                     if !matching.isEmpty {
-                        Section(kind.rawValue.capitalized) {
+                        Section {
                             ForEach(matching) { category in
-                                HStack(spacing: 10) {
-                                    Button {
-                                        editTarget = category
-                                    } label: {
-                                        HStack(spacing: 12) {
-                                            PocketCategoryGlyph(key: category.icon, custom: category.customIconPNG, size: 29)
-                                                .frame(width: 44, height: 44)
-                                                .background(PocketPalette.lavender, in: RoundedRectangle(cornerRadius: 12))
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                Text(category.name).font(.body.weight(.medium)).foregroundStyle(.primary)
-                                                Text(category.kind.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
-                                            }
-                                            Spacer(minLength: 0)
-                                        }.contentShape(Rectangle())
-                                    }.buttonStyle(.borderless)
-                                        .accessibilityLabel("Edit \(category.name)")
-                                    Button("Delete \(category.name)", systemImage: "trash") {
-                                        deleteTarget = category
-                                    }.labelStyle(.iconOnly).buttonStyle(.borderless)
-                                        .foregroundStyle(PocketPalette.negative).frame(minWidth: 44, minHeight: 44)
-                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-                                }.padding(.vertical, 2)
+                                Button {
+                                    editTarget = category
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        PocketCategoryGlyph(key: category.icon, custom: category.customIconPNG, size: 26)
+                                            .frame(width: 38, height: 38)
+                                            .background(PocketPalette.lavender, in: RoundedRectangle(cornerRadius: 10))
+                                        Text(category.name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                                            .foregroundStyle(.tertiary).accessibilityHidden(true)
+                                    }.frame(minHeight: 44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain).accessibilityLabel("Edit \(category.name)")
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button("Delete", systemImage: "trash", role: .destructive) { deleteTarget = category }
+                                }
+                                .contextMenu {
+                                    Button("Edit") { editTarget = category }
+                                    Button("Delete", systemImage: "trash", role: .destructive) { deleteTarget = category }
+                                }
+                                .accessibilityAction(named: Text("Delete \(category.name)")) { deleteTarget = category }
                             }
+                        } header: {
+                            HStack {
+                                Text(kind.rawValue.capitalized).font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text("\(matching.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
+                }
+                .listStyle(.plain).scrollDismissesKeyboard(.interactively)
             }
+            .background(PocketPalette.canvas)
             .navigationTitle("Manage Categories")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search categories")
+            .toolbarBackground(PocketPalette.canvas, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1909,6 +1920,12 @@ private struct SecondaryCategoryForm: View {
         return options.contains(draft.icon) ? options : [draft.icon] + options
     }
 
+    private func saveCategory() {
+        nameFocused = false
+        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = onSave(draft) { error = problem } else { dismiss() }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -1926,35 +1943,18 @@ private struct SecondaryCategoryForm: View {
                     Picker("Type", selection: $draft.kind) {
                         Text("Expense").tag(Stage1Kind.expense)
                         Text("Income").tag(Stage1Kind.income)
-                    }
+                    }.modifier(PocketEditorAdaptivePicker())
                 }
                 Section("Icon") {
-                    NavigationLink {
-                        ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 12)], spacing: 12) {
-                                ForEach(iconKeys, id: \.self) { icon in
-                                    Button {
-                                        draft.icon = icon
-                                        draft.customIconPNG = nil
-                                    } label: {
-                                        VStack(spacing: 6) {
-                                            PocketCategoryGlyph(key: icon, size: 28)
-                                            Text(PocketCategoryIconCatalog.title(icon)).font(.caption2).foregroundStyle(.primary)
-                                                .multilineTextAlignment(.center)
-                                        }.frame(maxWidth: .infinity, minHeight: 68)
-                                            .background(draft.icon == icon && draft.customIconPNG == nil ? PocketPalette.lavender : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-                                            .overlay(alignment: .topTrailing) {
-                                                if draft.icon == icon && draft.customIconPNG == nil {
-                                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(PocketPalette.blue).font(.caption)
-                                                }
-                                            }
-                                    }.buttonStyle(.plain)
-                                        .accessibilityLabel(PocketCategoryIconCatalog.title(icon))
-                                        .accessibilityAddTraits(draft.icon == icon && draft.customIconPNG == nil ? .isSelected : [])
-                                }
-                            }.padding(16)
-                        }.navigationTitle("Choose an icon").navigationBarTitleDisplayMode(.inline)
-                            .background(PocketPalette.canvas)
+                    PocketBoundedChoice {
+                        PocketEditorPicker(title: "Choose an icon", prompt: "Search icons", options: iconKeys.map { icon in
+                            PocketEditorChoice(id: icon, title: PocketCategoryIconCatalog.title(icon),
+                                group: PocketCategoryIconCatalog.brands.contains(icon) ? "Brand icons" : "System icons",
+                                provider: "", type: "", logo: nil, glyph: icon)
+                        }, selectedID: draft.customIconPNG == nil ? draft.icon : "", prefix: "categories.icon.") { option in
+                            draft.icon = option.id
+                            draft.customIconPNG = nil
+                        }
                     } label: {
                         HStack {
                             Text("Default icon")
@@ -1968,18 +1968,9 @@ private struct SecondaryCategoryForm: View {
             }
             .navigationTitle(editing ? "Edit category" : "New category")
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(PocketDraftActions(action: PocketFormAction(identifier: "categories.save",
+                valid: !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, perform: saveCategory), cancel: { dismiss() }))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        nameFocused = false
-                        draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let problem = onSave(draft) { error = problem }
-                        else { dismiss() }
-                    }
-                    .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("categories.save")
-                }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { nameFocused = false } }
             }
             .alert("Category not saved", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -2006,6 +1997,12 @@ private struct SecondaryRecurringEditor: View {
     var onRun: () -> String
     @State private var edit: SecondaryRecurringDraft?
     @State private var pendingDelete: Stage1RecurringPlan?
+    @State private var pendingToggle: Stage1RecurringPlan?
+    @State private var confirmRun = false
+    private var dueCount: Int {
+        let today = Stage1Ledger.recurringDay(.now)
+        return orderedPlans.filter { $0.active && $0.nextDay <= today && $0.nextDay <= $0.endDay }.count
+    }
     @State private var notice: String?
 
     private func failure(for plan: Stage1RecurringPlan) -> String? {
@@ -2020,25 +2017,44 @@ private struct SecondaryRecurringEditor: View {
 
     var body: some View {
         SecondarySheet(title: "Recurring Transactions") {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+            List {
+                Section {
                     if orderedPlans.isEmpty {
-                        ContentUnavailableView("No recurring transactions", systemImage: "repeat")
+                        ContentUnavailableView("No recurring transactions", systemImage: "repeat", description: Text("Tap + to set up your first plan."))
                     }
                     ForEach(orderedPlans) { plan in
-                        SecondaryRecurringRow(plan: plan, account: accounts.first(where: { $0.id == plan.accountID })?.name ?? "Unavailable", failure: failure(for: plan),
-                            onEdit: { edit = .init(plan) }, onToggle: { toggle(plan) }, onDelete: { pendingDelete = plan })
+                        SecondaryRecurringRow(plan: plan, account: accounts.first(where: { $0.id == plan.accountID })?.name ?? "Unavailable",
+                            failure: failure(for: plan), onEdit: { edit = .init(plan) },
+                            onToggle: { pendingToggle = plan }, onDelete: { pendingDelete = plan })
                     }
-                    Button("Add Recurring Transaction", systemImage: "plus") { edit = .init() }
-                        .frame(maxWidth: .infinity).buttonStyle(.glass)
-                    Button("Run Due Now") { notice = onRun() }
-                        .frame(maxWidth: .infinity).buttonStyle(.glassProminent)
+                } header: {
+                    HStack { Text("Plans"); Spacer(); Text("\(orderedPlans.count)").monospacedDigit() }
+                }
+                Section {
+                    Button { confirmRun = true } label: {
+                        Label("Run Due Now", systemImage: "play.circle").frame(minHeight: 44)
+                    }.disabled(dueCount == 0)
                     if let notice { Text(notice).font(.footnote).accessibilityIdentifier("recurring.result") }
-                    Text("Due transactions are checked when you open or return to the app. You can also run them now. They use the selected account and never post the same scheduled day twice.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.padding(18)
-            }
+                } header: { Text("Scheduled posting") } footer: {
+                    Text(dueCount == 0 ? "No active plans are due." : "\(dueCount) active plan(s) due. The app also checks when it opens.")
+                }
+            }.listStyle(.insetGrouped)
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Add Recurring Transaction", systemImage: "plus") { edit = .init() }
+                    }
+                }
         }
+        .alert("Run due transactions?", isPresented: $confirmRun) {
+            Button("Run now") { if dueCount > 0 { notice = onRun() } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Post eligible scheduled transactions to this ledger. Dates already posted are not posted again.") }
+        .alert(pendingToggle?.active == true ? "Pause this plan?" : "Resume this plan?",
+               isPresented: Binding(get: { pendingToggle != nil }, set: { if !$0 { pendingToggle = nil } }),
+               presenting: pendingToggle) { plan in
+            Button(plan.active ? "Pause" : "Resume") { toggle(plan) }
+            Button("Cancel", role: .cancel) {}
+        } message: { plan in Text(plan.active ? "Future occurrences will not be posted while paused." : "The plan will be eligible for scheduled posting again.") }
         .sheet(item: $edit) { draft in
             SecondaryRecurringForm(draft: draft, accounts: accounts, categories: categories, onSave: onSave) { edit = nil }
         }
@@ -2059,34 +2075,55 @@ private struct SecondaryRecurringRow: View {
     private var status: String {
         if plan.nextDay > plan.endDay { return "Completed" }
         if !plan.active { return "Paused" }
-        return "Next: " + plan.nextDay
+        return plan.nextDay <= Stage1Ledger.recurringDay(.now) ? "Due" : "Active"
     }
     private var subtitle: String {
-        [plan.kind.rawValue, account, "Every \(plan.intervalDays) day(s)"].joined(separator: " · ")
+        let interval = plan.intervalDays == 1 ? "Daily" : "Every \(plan.intervalDays) days"
+        return [interval, account].joined(separator: " · ")
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                SecondaryIcon(name: "repeat")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(plan.label).font(.subheadline.bold())
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                    Text(status).font(.caption)
+        HStack(alignment: .top, spacing: 10) {
+            Button(action: onEdit) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(plan.label).font(.body.weight(.semibold)).fixedSize()
+                            Spacer(minLength: 4)
+                            Text(ringgit(Int(plan.minor))).font(.subheadline.weight(.semibold)).monospacedDigit().fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(plan.label).font(.body.weight(.semibold))
+                            Text(ringgit(Int(plan.minor))).font(.subheadline.weight(.semibold)).monospacedDigit()
+                        }
+                    }
+                    Text(subtitle).font(.footnote).foregroundStyle(.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 7) { statusBadge; scheduleLabel }
+                        VStack(alignment: .leading, spacing: 4) { statusBadge; scheduleLabel }
+                    }
+                    if let failure { Label(failure, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.red) }
                 }
-                Spacer()
-                Text(ringgit(Int(plan.minor))).font(.subheadline.bold()).monospacedDigit()
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.vertical, 3).contentShape(Rectangle())
             }
-            if let failure { Label(failure, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red) }
-            HStack {
-                Button("Edit", action: onEdit).accessibilityLabel("Edit " + plan.label)
-                Spacer()
-                Button(plan.active ? "Pause" : "Resume", action: onToggle)
+            .buttonStyle(.plain).accessibilityLabel("Edit " + plan.label)
+            .accessibilityValue([plan.kind.rawValue, ringgit(Int(plan.minor)), subtitle, status].joined(separator: ", "))
+            Menu {
+                Button("Edit", systemImage: "pencil", action: onEdit)
+                Button(plan.active ? "Pause" : "Resume", systemImage: plan.active ? "pause" : "play", action: onToggle)
                     .disabled(plan.nextDay > plan.endDay)
-                    .accessibilityLabel((plan.active ? "Pause " : "Resume ") + plan.label)
-                Spacer()
-                Button("Remove", role: .destructive, action: onDelete).accessibilityLabel("Remove " + plan.label)
-            }.buttonStyle(.glass)
-        }.pocketSecondaryCard(tint: true)
+                Button("Remove", systemImage: "trash", role: .destructive, action: onDelete)
+            } label: {
+                Image(systemName: "ellipsis").font(.headline).frame(width: 44, height: 44)
+            }.accessibilityLabel("Actions for " + plan.label)
+        }
+    }
+    private var statusBadge: some View {
+        Text(status).font(.caption.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 3)
+            .background(Color.secondary.opacity(0.12), in: Capsule())
+    }
+    @ViewBuilder private var scheduleLabel: some View {
+        if plan.active && plan.nextDay <= plan.endDay { Text(plan.nextDay).font(.caption).foregroundStyle(.secondary) }
     }
 }
 
