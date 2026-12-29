@@ -1,6 +1,6 @@
 import Foundation
 @main struct SyntheticGatewaySwiftProof {
-    static func main() async throws {
+    @MainActor static func main() async throws {
         func choice(_ id:String,_ amount:Int64,archived:Bool=false,virtual:Bool=false,tag:String="daily_use",type:String="bank") -> SharedChoiceAccount {
             .init(docID:id,storedID:id,label:id,tag:tag,type:type,kind:"standard",balanceMinor:amount,archived:archived,virtual:virtual)
         }
@@ -45,5 +45,26 @@ import Foundation
         expect(await changed.submit(uncertain,onlineVerified:true,userConfirmed:true),.unknown)
         expect(await client.submit(uncertain,onlineVerified:true,userConfirmed:true),.replay)
         print("Swift callable client confirmed replay and edit; no direct Firestore operation")
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent("swift-journal-"+UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let journal=LiveGatewayJournal(url:dir.appendingPathComponent("commands.json"),owner:owner)
+        let service=LiveGatewayCommandService(client:client,journal:journal,actor:{current?.uid},refreshVerified:{_ in true})
+        let operation="native-category-proof", category="native-demo-category"
+        let envelope=try GatewayEnvelope(route:.categoryMetadata,owner:owner,operation:operation,fields:["owner":owner,"operation":operation,"category":category,"expected":NSNull(),"desired":["name":"Synthetic add","type":"expense","icon":NSNull()] as [String:Any]])
+        expect(await service.execute(envelope,confirmed:false),.blocked)
+        let beforeRows=try journal.list(actor:owner);precondition(beforeRows.isEmpty)
+        try journal.stage(envelope,actor:owner);try journal.mark(operation,state:.unknown,actor:owner)
+        expect(await service.execute(envelope,confirmed:true),.accepted)
+        let confirmedRows=try journal.list(actor:owner);precondition(confirmedRows.first?.state == .confirmed)
+        expect(await service.execute(envelope,confirmed:true),.blocked)
+        let otherJournal=LiveGatewayJournal(url:journal.url,owner:"wrong-owner")
+        do{_ = try otherJournal.list(actor:"wrong-owner");preconditionFailure("cross-owner journal opened") }catch{}
+        let reuse=try GatewayEnvelope(route:.categoryMetadata,owner:owner,operation:operation,fields:["owner":owner,"operation":operation,"category":category,"expected":NSNull(),"desired":["name":"Tamper","type":"expense","icon":NSNull()] as [String:Any]])
+        do{try journal.stage(reuse,actor:owner);preconditionFailure("changed payload reused") }catch{}
+        // A read-only backup preview never creates an outbox mutation.
+        let asset=try GatewayEnvelope(route:.assetProjection,owner:owner,operation:"native-asset-read",fields:["owner":owner,"operation":"native-asset-read"])
+        expect(await service.execute(asset,confirmed:true),.accepted)
+        let finalRows=try journal.list(actor:owner);precondition(finalRows.count==1)
+        print("Swift production command journal persisted exact operation before HTTP; owner switch/tamper/terminal retry blocked; real callable category and asset projection")
     }
 }

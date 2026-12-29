@@ -82,6 +82,24 @@ def main():
     assert patch(cats+"unused",f(user_id=uid,type="expense"))==200
     assert patch(cats+"wrongtype",f(user_id=uid,type="income"))==200
     assert patch(cats+"foreign",f(user_id="foreign",type="expense"))==200
+    def catmeta(op,catid,expected,name="Demo category",kind="expense",icon="tag",who=token,expect=True):
+        return invoke("submitCategoryMetadata",{"owner":uid,"operation":op,"category":catid,"expected":expected,
+                      "desired":{"name":name,"type":kind,"icon":icon}},who,expect)
+    assert not catmeta("cat_create","newcategory",None)["replay"]
+    assert catmeta("cat_create","newcategory",None)["replay"]
+    catmeta("cat_create","newcategory",None,name="tampered",expect=False)
+    assert request(8080,"PATCH","/v1/"+cats+"newcategory?updateMask.fieldPaths=future_field",{"fields":f(future_field="retain")},admin)[0]==200
+    assert not catmeta("cat_rename","newcategory","cat_create",name="Renamed",icon=None)["replay"]
+    catmeta("cat_stale","newcategory","cat_create",expect=False)
+    catmeta("cat_type","newcategory","cat_rename",kind="income",expect=False)
+    catmeta("cat_legacy","otherfood","missing",expect=False)
+    catmeta("cat_foreign","foreign-create",None,who=other,expect=False)
+    assert get(cats+"newcategory")[1]["fields"]["future_field"]["stringValue"]=="retain"
+    assert not cat("cat_archive","newcategory","archive")["replay"]
+    catmeta("cat_archived","newcategory","cat_archive",expect=False)
+    assert not cat("cat_unused","newcategory","deleteUnused")["replay"]
+    assert catmeta("cat_create","newcategory",None)["replay"] and get(cats+"newcategory")[0]==404
+    print("PASS: trusted category create/rename preserves unknown fields, immutable type, archived/stale/legacy/foreign rejected, receipt replay cannot resurrect")
     shortcut=root+"/shortcuts/linked"
     recurring=root+"/recurring_plans/linked"
     assert patch(shortcut,f(user_id=uid,type="expense",category_id="food"))==200

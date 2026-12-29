@@ -7,6 +7,7 @@ enum GatewayOutcome: String { case accepted, replay, rejected, unknown, blocked 
 struct GatewayResult: Equatable {
     let outcome: GatewayOutcome
     let reason: String
+    var response: Data? = nil
 }
 struct GatewayIdentity: Equatable {
     let uid: String
@@ -27,35 +28,29 @@ private final class DenyGatewayRedirect: NSObject, URLSessionTaskDelegate, @unch
 struct SharedGatewayClient {
     let identity: () -> GatewayIdentity?
     let verifiedToken: () async throws -> GatewayToken?
-    private static let endpoint = URL(string:"http://127.0.0.1:5001/demo-smart-pocket/us-central1/submitLedgerCommand")!
-    private func posting(_ p: SharedLedgerPosting?) -> Any {
-        guard let p else { return NSNull() }
-        let target: Any = p.target.map { $0 as Any } ?? NSNull()
-        return ["kind":p.kind,"amount":p.amount,"account":p.account,"target":target,
-                "category":p.category,"eventMillis":p.eventMillis,"note":p.note,"allocations":p.allocations] as [String:Any]
-    }
+    // No production URL or caller-provided hostname; demo target is allowlisted.
+    private let endpoint = GatewayEndpoint.demoLoopback
+
     func submit(_ cmd: SharedLedgerCommand, onlineVerified: Bool, userConfirmed: Bool) async -> GatewayResult {
         guard onlineVerified,userConfirmed else { return .init(outcome:.blocked,reason:"reviewOnline") }
-        guard let original=identity(), original.uid==cmd.owner, SharedLedgerCommand.validID(cmd.owner),
-              SharedLedgerCommand.validID(cmd.operation),SharedLedgerCommand.validID(cmd.transaction),
-              cmd.expected != nil || cmd.desired != nil else { return .init(outcome:.blocked,reason:"ownerOrCommand") }
-        do { _ = try cmd.expected?.posting.effect(); _ = try cmd.desired?.effect() }
-        catch { return .init(outcome:.blocked,reason:"invalidCommand") }
-        let expected: Any
-        if let record=cmd.expected { expected=["revision":record.revision,"posting":posting(record.posting)] }
-        else { expected=NSNull() }
-        let data: [String:Any]=["owner":cmd.owner,"operation":cmd.operation,"transaction":cmd.transaction,
-                               "expected":expected,"desired":posting(cmd.desired)]
-        guard let body=try? JSONSerialization.data(withJSONObject:["data":data]) else {
-            return .init(outcome:.blocked,reason:"invalidCommand")
+        guard cmd.expected != nil || cmd.desired != nil,
+              SharedLedgerCommand.validID(cmd.transaction),
+              let envelope=try? GatewayEnvelope.ledger(cmd) else {return .init(outcome:.blocked,reason:"invalidCommand")}
+        return await submit(envelope,onlineVerified:onlineVerified,userConfirmed:userConfirmed)
+    }
+
+    func submit(_ envelope: GatewayEnvelope, onlineVerified: Bool, userConfirmed: Bool) async -> GatewayResult {
+        guard onlineVerified, userConfirmed, envelope.isValid, let original = identity(), original.uid == envelope.owner else {
+            return .init(outcome: .blocked, reason: "reviewOnlineOrOwner")
         }
+        let body = envelope.body
         let lease: GatewayToken?
         do { lease=try await verifiedToken() }
         catch { return .init(outcome:.blocked,reason:"authUnavailable") }
         guard let lease,!lease.value.isEmpty,lease.identity==original,identity()==original else {
             return .init(outcome:.blocked,reason:"sessionChanged")
         }
-        var request=URLRequest(url:Self.endpoint,timeoutInterval:15)
+        var request=URLRequest(url:endpoint.url(for: envelope.route),timeoutInterval:15)
         request.httpMethod="POST";request.httpBody=body
         request.setValue("Bearer \(lease.value)",forHTTPHeaderField:"Authorization")
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
@@ -71,7 +66,11 @@ struct SharedGatewayClient {
                 return .init(outcome:.unknown,reason:"checkReceipt")
             }
             if response.statusCode==200,let result=json["result"] as? [String:Any],let replay=result["replay"] as? Bool {
-                return .init(outcome:replay ? .replay : .accepted,reason:"serverConfirmed")
+                return .init(outcome:replay ? .replay : .accepted,reason:"serverConfirmed",response: try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
+            }
+            if response.statusCode == 200, envelope.route.readOnly, let result = json["result"] as? [String:Any],
+               let bytes = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
+                return .init(outcome: .accepted, reason: "serverConfirmed", response: bytes)
             }
             if let error=json["error"] as? [String:Any],let code=error["status"] as? String {
                 switch code {

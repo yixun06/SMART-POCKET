@@ -234,7 +234,7 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
      const replay=await checkedReceipt(tx,receipt,uid,"category-v1",digest);if(replay)return replay;
      const source=await tx.get(cats.doc(r.category)), old=ownRecord(source,uid);
      if(r.action==="archive"){
-       tx.update(source.ref,{archived:true,updated_at:FieldValue.serverTimestamp()});
+       tx.update(source.ref,{archived:true,mutation_revision:r.operation,updated_at:FieldValue.serverTimestamp()});
        writeReceipt(tx,receipt,uid,"category-v1",digest);
        return {replay:false,affected:0};
      }
@@ -265,7 +265,7 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
          if(collection==="shortcuts"&&isID(d.mutation_revision))patch.mutation_revision=r.operation;
          tx.update(doc.ref,patch);
        }
-       tx.update(source.ref,{archived:true,updated_at:FieldValue.serverTimestamp()});
+       tx.update(source.ref,{archived:true,mutation_revision:r.operation,updated_at:FieldValue.serverTimestamp()});
      }
      writeReceipt(tx,receipt,uid,"category-v1",digest,hits.size);
      return {replay:false,affected:hits.size};
@@ -343,6 +343,27 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
    const d=snap.data();
    if(!d||d.user_id!==uid||d.mutation_revision!==expected)fail("failed-precondition","staleMetadata");
  }
+ // Category metadata is not a generic map patch. A category's expense/income
+ // type is immutable after creation, so historic transactions retain meaning.
+ // Legacy records lacking a reviewed mutation revision cannot be overwritten.
+ exports.submitCategoryMetadata=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+   const {database,uid,root,r}=gateCommand(request,["owner","operation","category","expected","desired"]);
+   const p=r.desired;
+   if(!isID(r.category)||!(r.expected===null||isID(r.expected))||
+      !exact(p,["name","type","icon"])||!smallText(p.name,120)||!p.name.trim()||
+      !["income","expense"].includes(p.type)||!(p.icon===null||smallText(p.icon,120)))fail();
+   const digest=digestFor("category-metadata-v1",[uid,r.operation,r.category,r.expected,p.name,p.type,p.icon]);
+   const ref=root.collection("categories").doc(r.category), receipt=root.collection("ledger_command_receipts").doc(r.operation);
+   return database.runTransaction(async tx=>{
+     const replay=await checkedReceipt(tx,receipt,uid,"category-metadata-v1",digest);if(replay)return replay;
+     const snap=await tx.get(ref);metadataExisting(snap,uid,r.expected);
+     if(snap.exists){const d=ownRecord(snap,uid,p.type);if(d.archived===true||d._id!==r.category)fail("failed-precondition","categoryReview");}
+     const patch={name:p.name.trim(),type:p.type,icon:p.icon,mutation_revision:r.operation,updated_at:FieldValue.serverTimestamp()};
+     if(snap.exists)tx.update(ref,patch);
+     else tx.create(ref,{...patch,_id:r.category,user_id:uid,archived:false,created_at:FieldValue.serverTimestamp()});
+     writeReceipt(tx,receipt,uid,"category-metadata-v1",digest,1);return {replay:false,affected:1};
+   });
+ });
  // Budget is independent of the ledger: strictly month/amount only, no account
  // or transaction writes. Existing legacy records without reviewed revisions
  // cannot be overwritten; the rollout must establish a baseline.
