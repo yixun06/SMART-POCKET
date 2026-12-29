@@ -47,4 +47,7 @@ Future<void> main() async {
   FixtureAccounts.rows=[row('lazy_daily',12.5,'daily_use'),row('lazy_save',20,'savings'),row('virtual_investment_pool',7.25,'investment',type:'investment',kind:'investment',virtual:true)];
   await cfg._migrateLazyToDetailedIfNeeded('fixture');
   check(FixtureAccounts.deleted.length==3&&FixtureAccounts.replaced.length==3&&FixtureAccounts.replaced.every((d)=>d['is_virtual']==true)&&money(FixtureAccounts.replaced[0]['balance'],12.5)&&money(FixtureAccounts.replaced[1]['balance'],20)&&money(FixtureAccounts.replaced[2]['balance'],7.25),'Standalone migration actually writes three persisted virtual documents carrying money');
+  FixtureAccounts.rows=[row('a',0.1,'daily_use'),row('b',0.7,'daily_use')];
+  r=await service.allocateExpense(uid:'fixture',amount:0.8);
+  check(!r.success&&r.allocation.isEmpty,'LEGACY RISK: 0.10+0.70 exact cents incorrectly fail 0.80 due to double residual');
 }

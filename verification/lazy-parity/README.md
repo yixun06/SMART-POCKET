@@ -38,5 +38,6 @@ Observed:
   blanket exclusions. Do not convert virtual funds or modify historical
   transaction references automatically. No real account data read.
 
-14 source algorithm cases verified on synthetic data, including known legacy
+15 source algorithm cases verified on synthetic data, including known legacy
 risk cases; passing a risk-reproduction assertion is not proof it is safe.
+The real source also rejects exact RM0.80 from RM0.10 + RM0.70 due to binary floating residue. The separate pure reviewed integer-cent candidate in functions/reviewed_allocation.js preserves ordering/defaults and cap, fixes that case, refuses mixed ledgers and non-canonical IDs. It is not wired to the gateway or any client and requires the standalone/mixed account migration business decision and trusted service transaction integration before use.
