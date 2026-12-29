@@ -28,4 +28,5 @@ jobs:
           export XDG_CONFIG_HOME="$RUNNER_TEMP/sp-config"
           unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS
           cd verification/gateway
-          firebase emulators:exec --project demo-smart-pocket --config firebase.gateway-proof.json --only auth,firestore 'python3 rules_proof.py'
+          npm install --prefix functions --ignore-scripts --no-audit --no-fund
+          firebase emulators:exec --project demo-smart-pocket --config firebase.gateway-proof.json --only auth,firestore,functions 'python3 rules_proof.py && python3 callable_proof.py'

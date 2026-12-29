@@ -35,3 +35,19 @@ writes/retries (they will fail authorization, not silently replay), export and
 retain snapshots, test all commands on emulator, approved maintenance window.
 Roll back by disabling gateway writes and keeping reads; do not remove posted
 records or receipts. Do not reopen broad client writes as rollback.
+
+## Demo callable candidate
+
+The emulator-only submitLedgerCommand callable uses Firebase Auth UID from the
+verified callable request, explicit exact-payload/amount/category/account validation,
+canonical SHA-256 receipt, same Firebase Admin SDK transaction for receipt/transaction/
+every affected account, vetoes stale or legacy revisions and insufficient balance,
+and preserves unknown transaction fields. It returns only replay/accepted status.
+Both runtime and integration tests are fixed to demo project / loopback hosts.
+Tests exercise actual callable HTTP protocol with emulator-issued ID tokens,
+duplicate concurrent submissions, transfer and split, edit and delete,
+unknown fields, direct write bypass, same digest and cross-account rejection.
+No other command routes are implemented or production-enabled. All clients must be
+coordinated before migrating rules; authenticating an owner is not a substitute
+for validating every allowed command. Future deployment requires explicit billing
+decision and separate user approval.
