@@ -34,6 +34,7 @@ async function readLedgerScope(tx,root,uid){
     if(d.user_id!==uid||(d._id!=null&&d._id!==id))fail("failed-precondition","accountIdentityReview");
     const b=minor(d.balance);
     if(b<0)fail("failed-precondition","negativeBalanceReview");
+    if(d.archived===true&&b!==0)fail("failed-precondition","archivedFundedReview");
     const pool=poolTagOf(id);
     if(pool){
       if(typeof d.tag!=="string"||d.tag.trim().toLowerCase()!==pool)
@@ -53,9 +54,10 @@ async function readLedgerScope(tx,root,uid){
   const mode=real.size>0||legacy.size===0?"detailed":"reviewedStandalone";
   return {mode,entities:mode==="detailed"?real:legacy,ignoredRouting:mode==="detailed"?legacy:new Map()};
 }
-function accountEntity(scope,id){
+function accountEntity(scope,id,allowArchived=false){
   const row=scope.entities.get(id);
   if(!row)fail("failed-precondition","routingOrMissingAccount");
+  if(row.d.archived===true&&!allowArchived)fail("failed-precondition","accountArchived");
   return row;
 }
 function permitsInvestment(post,id){
@@ -570,7 +572,7 @@ async function computeLazy(tx,root,uid,r){
   const scope=await readLedgerScope(tx,root,uid), cat=ownRecord(await tx.get(root.collection("categories").doc(r.category)),uid,r.kind),
     profile=await tx.get(root);
   if(cat.archived===true)fail("failed-precondition","categoryArchived");
-  const rows=[...scope.entities.entries()].map(([id,row])=>({
+  const rows=[...scope.entities.entries()].filter(([,row])=>row.d.archived!==true).map(([id,row])=>({
     id,documentID:row.doc.id,owner:uid,balanceMinor:row.b,tag:row.d.tag,
     type:String(row.d.type??""),kind:String(row.d.kind??""),primary:row.d.is_primary===true,
     virtual:scope.mode==="reviewedStandalone",createdMillis:row.d.created_at instanceof Timestamp?Math.trunc(row.d.created_at.toMillis()):0,
@@ -646,6 +648,48 @@ exports.readAssetProjection=onCall({region:"us-central1",maxInstances:1,minInsta
       if((d.is_liquid??true)===true)liquidMinor+=b;
     }
     if(!Number.isSafeInteger(totalMinor)||!Number.isSafeInteger(liquidMinor))fail("failed-precondition","totalOverflow");
-    return {mode:scope.mode,totalMinor,liquidMinor,entityCount:scope.entities.size};
+    return {mode:scope.mode,totalMinor,liquidMinor,entityCount:[...scope.entities.values()].filter(row=>row.d.archived!==true).length};
+  });
+});
+function accountReferenced(d,id){
+  const ids=["account_id","to_account_id","accountId","toAccountId","default_account_id","detailed_default_account_id",
+    "defaultAccountId","detailedDefaultAccountId"];
+  if(ids.some(k=>d[k]===id))return true;
+  for(const k of ["splits","split_details","splitDetails"]){
+    if(d[k]&&typeof d[k]==="object"&&!Array.isArray(d[k])&&Object.hasOwn(d[k],id))return true;
+  }
+  return false;
+}
+// Physical delete is exceptional: only zero and proven unused. A bounded
+// full reference scan is deliberately conservative; beyond the bound, require
+// maintenance review instead of assuming absence. Archives preserve identity.
+async function ensureUnusedAccount(tx,root,id){
+  const collections=["transactions","shortcuts","recurring","recurring_plans","recurring_executions","investment_pnl_logs"];
+  for(const name of collections){
+    const docs=await tx.get(root.collection(name).limit(1001));
+    if(docs.size>1000)fail("failed-precondition","boundedHistoryReview");
+    if(docs.docs.some(doc=>accountReferenced(doc.data(),id)))fail("failed-precondition","accountHasHistory");
+  }
+}
+exports.submitAccountLifecycle=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+  const {database,uid,root,r}=gateCommand(request,["owner","operation","account","action","expectedBalanceRevision"]);
+  if(!isID(r.account)||!["archive","deleteUnused"].includes(r.action)||!isID(r.expectedBalanceRevision))fail();
+  const digest=digestFor("account-lifecycle-v1",[uid,r.operation,r.account,r.action,r.expectedBalanceRevision]);
+  const receipt=root.collection("ledger_command_receipts").doc(r.operation);
+  return database.runTransaction(async tx=>{
+    const replay=await checkedReceipt(tx,receipt,uid,"account-lifecycle-v1",digest);if(replay)return replay;
+    const scope=await readLedgerScope(tx,root,uid), entity=accountEntity(scope,r.account,true);
+    const {doc,d,b}=entity;
+    if(d.balance_revision!==r.expectedBalanceRevision)fail("failed-precondition","staleBalance");
+    if(b!==0)fail("failed-precondition","accountMustBeZero");
+    if(r.action==="deleteUnused"){
+      if(scope.mode==="reviewedStandalone"||poolTagOf(r.account))fail("failed-precondition","legacyAccountProtected");
+      await ensureUnusedAccount(tx,root,r.account);
+      tx.delete(doc.ref);
+    }else{
+      tx.update(doc.ref,{archived:true,archived_at:FieldValue.serverTimestamp(),updated_at:FieldValue.serverTimestamp()});
+    }
+    writeReceipt(tx,receipt,uid,"account-lifecycle-v1",digest,1);
+    return {replay:false,affected:1};
   });
 });

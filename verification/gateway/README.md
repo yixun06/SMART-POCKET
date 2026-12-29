@@ -86,3 +86,14 @@ reconciliation, including a check for old receipts even if status failed.
 No automatic re-computation of old records. Named time zone calculations
 and midnight/leap/travel tests are synthetic. Old Flutter and iOS clients
 remain unchanged; designated single platform continues until staged rollout.
+## Account lifecycle proof (approved)
+Funded account cannot vanish; explicit balance correction/transfer/valuation is
+required to zero it. Archive preserves the account document ID, name/history
+and zero balance, and excludes it from all new account effects, including Lazy,
+recurrence and shortcut targeting. Previously confirmed receipts replay safely
+without writing. Physical delete checks zero and expected balance revision,
+bounded scan of transaction source/target/split, shortcut defaults, recurring
+and investment P/L references. More than 1000 records in any collection requires
+maintenance review, not assumed absence. Legacy standalone identity is never
+deleted; no live ledger normalization. Direct client account writes/deletes
+remain denied by candidate demo rules.

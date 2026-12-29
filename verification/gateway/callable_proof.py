@@ -392,4 +392,59 @@ def main():
     assert cash_minor("accounts/virtual_daily_use_wallet",lkey,lbase)==750
     assert cash_minor("accounts/real_mixed",lkey,lbase)==1000
     print("PASS: approved Lazy real/standalone scope classification, stale confirmed allocation, 0 virtual routing, mixed Review, derived asset and ordinary-to-investment transfer without double count")
+    # Account zero-with-history archive, funded account cannot disappear,
+    # reference-aware delete for genuinely unused accounts only.
+    def lifecycle(actor,key,op,id,action,rev,expect=True):
+        return invoke("submitAccountLifecycle",{"owner":actor,"operation":op,"account":id,
+            "action":action,"expectedBalanceRevision":rev},key,expect)
+    primary_before=read("accounts/primary")[1]["fields"]
+    lifecycle(actor,key,"funded-archive","savings","archive","invest-in",False)
+    lifecycle(actor,key,"stale-archive","primary","archive","prior-expense",False)
+    lifecycle(actor,other,"foreign-archive","primary","archive","lazy1",False)
+    err=lifecycle(actor,key,"linked-delete","primary","deleteUnused","lazy1",False)
+    assert err["message"]=="accountHasHistory"
+    assert not lifecycle(actor,key,"archive-primary","primary","archive","lazy1")["replay"]
+    assert lifecycle(actor,key,"archive-primary","primary","archive","lazy1")["replay"]
+    final_primary=read("accounts/primary")[1]["fields"]
+    assert final_primary["archived"]["booleanValue"]==True
+    assert final_primary["_id"]==primary_before["_id"]
+    assert final_primary["balance"]==primary_before["balance"]
+    assert read("transactions/lazy1-row")[0]==200 and read("transactions/prior-row")[0]==200
+    rawpost(actor,"new-archived","bad-archived","expense",100,"primary",expect=False)
+    assert rawpost(actor,"prior-expense","prior-row","expense",100,"primary")["replay"]
+    assert request(8080,"DELETE","/v1/"+lroot+"/accounts/primary",token=key)[0]==403
+    assert assets(actor,key)["entityCount"]==3 and assets(actor,key)["totalMinor"]==12475
+    income={**lazybody(actor,"income-after-archive",100,"daily_use"),"kind":"income"}
+    income_cat=f(user_id=actor,type="income")
+    put("categories/income",income_cat)
+    income["category"]="income"
+    assert preview(income)["deductionOrder"]==["older"] # archived primary not a new choice
+    sc["operation"]="archived-shortcut";sc["shortcut"]="archived-shortcut"
+    sc["desired"]={**desired,"defaultAccount":"primary","detailedAccount":"primary","poolTag":None}
+    invoke("submitShortcutCommand",sc,key,False)
+    # Materialized zero account with a reviewed revision and no known references.
+    for id in ("unused","splitLinked","shortcutLinked","recurringLinked","pnlLinked"):
+        fields=arow(actor,id,0,"daily_use");fields["balance_revision"]={"stringValue":"reviewed-baseline"}
+        put("accounts/"+id,fields)
+    put("transactions/split-only-history",{**f(_id="split-only-history",user_id=actor,account_id="older",type="expense",amount=1),
+        "splits":{"mapValue":{"fields":{"splitLinked":{"integerValue":"1"}}}}})
+    put("shortcuts/ref-history",f(user_id=actor,detailed_default_account_id="shortcutLinked"))
+    put("recurring_plans/ref-history",f(user_id=actor,toAccountId="recurringLinked"))
+    put("investment_pnl_logs/ref-history",f(user_id=actor,account_id="pnlLinked"))
+    for account in ("splitLinked","shortcutLinked","recurringLinked","pnlLinked"):
+        error=lifecycle(actor,key,"delete-"+account,account,"deleteUnused","reviewed-baseline",False)
+        assert error["message"]=="accountHasHistory",error
+        assert read("accounts/"+account)[0]==200
+    assert not lifecycle(actor,key,"unused-delete","unused","deleteUnused","reviewed-baseline")["replay"]
+    assert read("accounts/unused")[0]==404 and lifecycle(actor,key,"unused-delete","unused","deleteUnused","reviewed-baseline")["replay"]
+    # Standalone legacy identities protected even at zero; no normalization.
+    standalone,skey,sroot=new_owner()
+    fields=arow(standalone,"virtual_daily_use_wallet",0,"daily_use",virtual=True)
+    fields["balance_revision"]={"stringValue":"reviewed-baseline"}
+    put("accounts/virtual_daily_use_wallet",fields,sroot)
+    err=lifecycle(standalone,skey,"legacy-delete","virtual_daily_use_wallet","deleteUnused","reviewed-baseline",False)
+    assert err["message"]=="legacyAccountProtected"
+    assert not lifecycle(standalone,skey,"legacy-archive","virtual_daily_use_wallet","archive","reviewed-baseline")["replay"]
+    assert read("accounts/virtual_daily_use_wallet",skey,sroot)[0]==200
+    print("PASS: account zero/linked archive, reference-aware unused delete, protected legacy, immutable historical row and blocked new usage/replay")
 if __name__=="__main__":main()
