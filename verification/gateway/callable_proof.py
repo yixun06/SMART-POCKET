@@ -1,5 +1,5 @@
 """Invoke the actual demo callable with Auth emulator-issued Firebase ID tokens."""
-import concurrent.futures,hashlib
+import concurrent.futures,hashlib,json
 from rules_proof import request,signup,base,f
 
 def main():
@@ -127,7 +127,7 @@ def main():
         return invoke("submitBalanceCommand",{"owner":uid,"operation":op,"account":account,"action":action,
             "expected":expected,"target":target,"metadata":metadata,"note":"synthetic trace"},who,expect)
     def meta(kind="bank"):
-        return {"name":"Synthetic","provider":"Synthetic provider","type":kind,"isLiquid":True,"accountNumber":"","tag":""}
+        return {"name":"Synthetic","provider":"Synthetic provider","type":kind,"isLiquid":True,"accountNumber":"","tag":"investment" if kind=="investment" else "daily_use"}
     def trace(op,collection="transactions"):
         return root+"/"+collection+"/balance_"+hashlib.sha256(op.encode()).hexdigest()
     newacc=root+"/accounts/new_bank"
@@ -207,4 +207,325 @@ def main():
     assert get(root+"/transactions")[1].get("documents",[])==ledger_before
     assert get(receipts+"shortcut3",other)[0]==403
     print("PASS: independent budget and shortcut metadata commands validate references and revisions; zero ledger/balance effects")
+    # Recurring plan + Malaysia business day is immutable across versions and
+    # devices. Authenticated clients cannot choose arbitrary clock/amount.
+    from datetime import datetime,timedelta
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kuala_Lumpur")).date()
+    day=today.isoformat(); tomorrow=(today+timedelta(days=1)).isoformat()
+    yesterday=(today-timedelta(days=1)).isoformat()
+    end=(today+timedelta(days=5)).isoformat()
+    def plan_data(**patch):
+        return {"type":"expense","label":"Synthetic recurrence","amount":1000,"account":"new_bank",
+            "target":None,"category":"otherfood","note":"","intervalDays":1,"startDay":day,"endDay":end,"active":True,**patch}
+    def plan_cmd(op,plan,expected,desired,who=token,expect=True):
+        return invoke("submitRecurringPlan",{"owner":uid,"operation":op,"plan":plan,"expectedVersion":expected,
+            "desired":desired},who,expect)
+    def occ_id(plan,when):
+        return "recurring_"+hashlib.sha256(json.dumps(["recurring-v1",plan,when],separators=(",",":")).encode()).hexdigest()
+    def occur(plan,version,when,who=token,expect=True,op=None):
+        return invoke("submitRecurringOccurrence",{"owner":uid,"operation":op or occ_id(plan,when),
+            "plan":plan,"version":version,"businessDay":when},who,expect)
+    before=balance(newacc)
+    assert not plan_cmd("recPlan1","plan1",None,plan_data())["replay"]
+    assert plan_cmd("recPlan1","plan1",None,plan_data())["replay"]
+    occur("plan1",1,day,who=other,expect=False)
+    occur("plan1",1,day,expect=False,op="randomOperation")
+    occur("plan1",1,tomorrow,expect=False)
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda _:occur("plan1",1,day)["replay"],[0,1]))
+    assert sorted(results)==[False,True],results
+    assert balance(newacc)==before-10
+    occurrence=occ_id("plan1",day)
+    assert get(root+"/transactions/"+occurrence)[1]["fields"]["source"]["stringValue"]=="recurring"
+    success_exec=get(root+"/recurring_executions/"+occurrence)[1]["fields"]
+    assert success_exec["schedule_version"]["integerValue"]=="1"
+    assert get(receipts+occurrence)[0]==200
+    assert not plan_cmd("recPlanEdit","plan1",1,plan_data(amount=700))["replay"]
+    assert occur("plan1",2,day)["replay"] and occur("plan1",1,day)["replay"]
+    assert balance(newacc)==before-10
+    updated=get(root+"/recurring_plans/plan1")[1]["fields"]
+    assert updated["version"]["integerValue"]=="2"
+    assert datetime.fromisoformat(updated["nextRunAt"]["timestampValue"].replace("Z","+00:00")).astimezone(ZoneInfo("Asia/Kuala_Lumpur")).date().isoformat()==tomorrow
+    occur("plan1",2,tomorrow,expect=False)
+    plan_cmd("stalePlanEdit","plan1",1,plan_data(),expect=False)
+    # Existing legacy versioned execution (even success) is a review hold,
+    # not automatic conversion or re-posting. Unreviewed plan also fails closed.
+    def ts(when):
+        return {"timestampValue":datetime.fromisoformat(when+"T00:00:00+08:00").isoformat()}
+    def seed_plan(id,when,reviewed=True,amount=1):
+        fields=f(_id=id,user_id=uid,type="expense",label="Legacy synthetic",amount=amount,
+            accountId="new_bank",categoryId="otherfood",note="",intervalDays=1,version=1)
+        fields.update({"startDate":ts(when),"endDate":ts(end),"nextRunAt":ts(when),
+            "active":{"booleanValue":True},"gateway_recurrence_reviewed":{"booleanValue":reviewed}})
+        assert patch(root+"/recurring_plans/"+id,fields)==200
+    seed_plan("legacyUnreviewed",day,False)
+    occur("legacyUnreviewed",1,day,expect=False)
+    seed_plan("legacySuccess",day)
+    existing=f(id="legacySuccess_"+day+"_v3",planId="legacySuccess",status="success")
+    existing["date"]=ts(day)
+    assert patch(root+"/recurring_executions/legacy-success-record",existing)==200
+    legacy_before=get(root+"/recurring_executions/legacy-success-record")[1]["fields"]
+    err=occur("legacySuccess",1,day,expect=False)
+    assert err["message"]=="legacyExecutionReview"
+    assert balance(newacc)==before-10
+    assert get(receipts+occ_id("legacySuccess",day))[0]==404
+    assert get(root+"/recurring_executions/legacy-success-record")[1]["fields"]==legacy_before
+    # An overdue occurrence cannot be lost because of a plan edit; reviewed
+    # catch-up executes once for each separate Malaysia date.
+    seed_plan("overdue",yesterday)
+    plan_cmd("skipPending","overdue",1,plan_data(),expect=False)
+    assert not occur("overdue",1,yesterday)["replay"]
+    assert occur("overdue",1,yesterday)["replay"]
+    assert not occur("overdue",1,day)["replay"]
+    assert balance(newacc)==before-12
+    seed_plan("insufficient",day,amount=1000000)
+    occur("insufficient",1,day,expect=False)
+    assert get(receipts+occ_id("insufficient",day))[0]==404
+    assert balance(newacc)==before-12
+    assert patch(root+"/recurring_plans/plan1",f(version=9),token)==403
+    assert patch(root+"/recurring_executions/"+occurrence,f(status="failed"),token)==403
+    assert get(receipts+occurrence,other)[0]==403
+    print("PASS: recurrence Malaysia business-day atomic receipt, concurrent devices, same-day edit/retry, future block, legacy review, overdue guard, no partial balance")
+    # Approved compatible account classification and exact Lazy preview/submit:
+    # explicit real entity allocations, reviewed standalone balances, zero
+    # routing sentinel only, mixed funded virtual Review, no false asset sum.
+    def new_owner():
+        actor,key=signup()
+        return actor,key,f"{base}/users/{actor}"
+    actor,key,lroot=new_owner()
+    def put(path,fields,rt=lroot):
+        assert request(8080,"PATCH","/v1/"+rt+("/"+path if path else ""),{"fields":fields},"owner")[0]==200
+    def read(path,who=key,rt=lroot):
+        return request(8080,"GET","/v1/"+rt+("/"+path if path else ""),token=who)
+    def arow(actor,id,minors,tag,primary=False,type="bank",virtual=False,liquid=True,age=1):
+        fields=f(_id=id,user_id=actor,type=type,kind="investment" if type=="investment" else "standard",tag=tag)
+        fields["balance"]={"doubleValue":minors/100}
+        fields["is_primary"]={"booleanValue":primary};fields["is_virtual"]={"booleanValue":virtual}
+        fields["is_liquid"]={"booleanValue":liquid};fields["created_at"]={"timestampValue":f"2026-01-0{age}T00:00:00Z"}
+        return fields
+    def assets(actor,key,expect=True):
+        return invoke("readAssetProjection",{"owner":actor,"operation":"read-projection"},key,expect)
+    def lazybody(actor,op,amount,tag=None):
+        return {"owner":actor,"operation":op,"kind":"expense","amount":amount,"category":"food",
+            "poolTag":tag,"note":"synthetic lazy fixture","eventMillis":1000}
+    def preview(body,who=key,expect=True):
+        return invoke("previewLazyLedger",body,who,expect)
+    def submit(body,result,who=key,expect=True):
+        return invoke("submitLazyLedger",{**body,"preview":result,"transaction":body["operation"]+"-row"},who,expect)
+    def cash_minor(path,who=key,rt=lroot):
+        v=read(path,who,rt)[1]["fields"]["balance"]
+        return round(float(v.get("doubleValue",v.get("integerValue")))*100)
+    put("accounts/primary",arow(actor,"primary",1075,"daily_use",True,age=2))
+    put("accounts/older",arow(actor,"older",500,"daily_use"))
+    put("accounts/savings",arow(actor,"savings",3000,"savings"))
+    put("accounts/investment",arow(actor,"investment",10000,"investment",type="investment",liquid=False))
+    put("accounts/virtual_daily_use_wallet",arow(actor,"virtual_daily_use_wallet",0,"daily_use",virtual=True))
+    put("categories/food",f(user_id=actor,type="expense"))
+    put("asset_profiles/main",f(user_id=actor,total_asset=999999))
+    base_projection=assets(actor,key)
+    assert base_projection=={"mode":"detailed","totalMinor":14575,"liquidMinor":4575,"entityCount":4},base_projection
+    body=lazybody(actor,"lazy1",2000)
+    preview(body,expect=False) # opt-in savings fallback not configured
+    put("",{"settings":{"mapValue":{"fields":{"lazy_allow_savings_fallback":{"booleanValue":True}}}}})
+    pv=preview(body)
+    assert pv["allocation"]=={"primary":1075,"older":500,"savings":425}
+    assert pv["deductionOrder"]==["primary","older","savings"]
+    assert pv["mode"]=="detailed" and pv["fallbackWarnings"]
+    # Another actual ledger posting changes the preview. Stale allocation
+    # cannot silently select a different account or partially post.
+    def rawpost(actor,op,tx,kind,amount,account,target=None,category="food",who=key,expect=True):
+        payload={"owner":actor,"operation":op,"transaction":tx,"expected":None,
+            "desired":posting(kind=kind,amount=amount,account=account,target=target,category=category)}
+        return invoke("submitLedgerCommand",payload,who,expect)
+    assert not rawpost(actor,"prior-expense","prior-row","expense",100,"primary")["replay"]
+    err=submit(body,pv,expect=False);assert err["message"]=="allocationChanged"
+    assert read("transactions/lazy1-row")[0]==404 and read("ledger_command_receipts/lazy1")[0]==404
+    pv2=preview(body)
+    assert pv2["allocation"]=={"primary":975,"older":500,"savings":525}
+    assert not submit(body,pv2)["replay"] and submit(body,pv2)["replay"]
+    assert cash_minor("accounts/primary")==0 and cash_minor("accounts/older")==0 and cash_minor("accounts/savings")==2475
+    assert cash_minor("accounts/virtual_daily_use_wallet")==0
+    derived=assets(actor,key)
+    assert derived["totalMinor"]==12475 and derived["liquidMinor"]==2475
+    assert read("asset_profiles/main")[1]["fields"]["total_asset"]["integerValue"]=="999999" # cache not changed
+    # Preserve original Flutter UI: ordinary balance can transfer into
+    # investment (no income/expense); investment cannot be ordinary source.
+    assert not rawpost(actor,"invest-in","invest-row","transfer",500,"savings","investment","transfer")["replay"]
+    assert cash_minor("accounts/investment")==10500 and cash_minor("accounts/savings")==1975
+    rawpost(actor,"invest-out","bad-redemption","transfer",100,"investment","savings","transfer",expect=False)
+    rawpost(actor,"investment-expense","bad-invest-expense","expense",100,"investment",expect=False)
+    rawpost(actor,"sentinel-direct","bad-sentinel","expense",100,"virtual_daily_use_wallet",expect=False)
+    assert assets(actor,key)["totalMinor"]==12475
+    assert assets(actor,key)["liquidMinor"]==1975
+    # Shortcut routing keeps the virtual token and real Detailed account,
+    # without touching either account or including a phantom asset.
+    desired={"label":"Lazy shortcut","category":"food","amount":500,"type":"expense","useDefault":True,
+        "defaultAccount":"virtual_daily_use_wallet","poolTag":"daily_use","detailedAccount":"savings","reconfirm":False,"icon":None}
+    sc={"owner":actor,"operation":"route-shortcut","shortcut":"route","action":"upsert","expected":None,"desired":desired}
+    assert not invoke("submitShortcutCommand",sc,key)["replay"]
+    assert read("shortcuts/route")[1]["fields"]["detailed_default_account_id"]["stringValue"]=="savings"
+    assert read("shortcuts/route")[1]["fields"]["default_pool_tag"]["stringValue"]=="daily_use"
+    sc["operation"]="wrong-pool";sc["shortcut"]="wrong-pool";sc["desired"]={**desired,"poolTag":"savings"}
+    invoke("submitShortcutCommand",sc,key,False)
+    assert assets(actor,key)["totalMinor"]==12475
+
+    # Standalone legacy IDs are persisted entity balances, not fake totals.
+    # Preserve their IDs and existing amounts; mixed funded legacy later fails
+    # closed with no writes, requiring operator review instead of normalization.
+    legacy,lkey,lbase=new_owner()
+    put("accounts/virtual_daily_use_wallet",arow(legacy,"virtual_daily_use_wallet",1250,"daily_use",True,virtual=True),lbase)
+    put("accounts/lazy_savings_primary",arow(legacy,"lazy_savings_primary",2000,"savings",True),lbase)
+    put("categories/food",f(user_id=legacy,type="expense"),lbase)
+    assert assets(legacy,lkey)=={"mode":"reviewedStandalone","totalMinor":3250,"liquidMinor":3250,"entityCount":2}
+    lb=lazybody(legacy,"legacy-expense",500)
+    lp=preview(lb,lkey);assert lp["deductionOrder"]==["virtual_daily_use_wallet"]
+    assert not submit(lb,lp,lkey)["replay"] and submit(lb,lp,lkey)["replay"]
+    assert cash_minor("accounts/virtual_daily_use_wallet",lkey,lbase)==750
+    assert assets(legacy,lkey)["totalMinor"]==2750
+    put("accounts/real_mixed",arow(legacy,"real_mixed",1000,"daily_use"),lbase)
+    error=assets(legacy,lkey,False);assert error["message"]=="mixedLedgerReview"
+    newlb=lazybody(legacy,"mixed-expense",100)
+    err=preview(newlb,lkey,False);assert err["message"]=="mixedLedgerReview"
+    rawpost(legacy,"mixed-direct","mixed-row","expense",100,"real_mixed",who=lkey,expect=False)
+    assert read("transactions/mixed-row",lkey,lbase)[0]==404
+    assert cash_minor("accounts/virtual_daily_use_wallet",lkey,lbase)==750
+    assert cash_minor("accounts/real_mixed",lkey,lbase)==1000
+    print("PASS: approved Lazy real/standalone scope classification, stale confirmed allocation, 0 virtual routing, mixed Review, derived asset and ordinary-to-investment transfer without double count")
+    # Account zero-with-history archive, funded account cannot disappear,
+    # reference-aware delete for genuinely unused accounts only.
+    def lifecycle(actor,key,op,id,action,rev,expect=True):
+        return invoke("submitAccountLifecycle",{"owner":actor,"operation":op,"account":id,
+            "action":action,"expectedBalanceRevision":rev},key,expect)
+    primary_before=read("accounts/primary")[1]["fields"]
+    lifecycle(actor,key,"funded-archive","savings","archive","invest-in",False)
+    lifecycle(actor,key,"stale-archive","primary","archive","prior-expense",False)
+    lifecycle(actor,other,"foreign-archive","primary","archive","lazy1",False)
+    err=lifecycle(actor,key,"linked-delete","primary","deleteUnused","lazy1",False)
+    assert err["message"]=="accountHasHistory"
+    assert not lifecycle(actor,key,"archive-primary","primary","archive","lazy1")["replay"]
+    assert lifecycle(actor,key,"archive-primary","primary","archive","lazy1")["replay"]
+    final_primary=read("accounts/primary")[1]["fields"]
+    assert final_primary["archived"]["booleanValue"]==True
+    assert final_primary["_id"]==primary_before["_id"]
+    assert final_primary["balance"]==primary_before["balance"]
+    assert read("transactions/lazy1-row")[0]==200 and read("transactions/prior-row")[0]==200
+    rawpost(actor,"new-archived","bad-archived","expense",100,"primary",expect=False)
+    assert rawpost(actor,"prior-expense","prior-row","expense",100,"primary")["replay"]
+    assert request(8080,"DELETE","/v1/"+lroot+"/accounts/primary",token=key)[0]==403
+    assert assets(actor,key)["entityCount"]==3 and assets(actor,key)["totalMinor"]==12475
+    income={**lazybody(actor,"income-after-archive",100,"daily_use"),"kind":"income"}
+    income_cat=f(user_id=actor,type="income")
+    put("categories/income",income_cat)
+    income["category"]="income"
+    assert preview(income)["deductionOrder"]==["older"] # archived primary not a new choice
+    sc["operation"]="archived-shortcut";sc["shortcut"]="archived-shortcut"
+    sc["desired"]={**desired,"defaultAccount":"primary","detailedAccount":"primary","poolTag":None}
+    invoke("submitShortcutCommand",sc,key,False)
+    # Materialized zero account with a reviewed revision and no known references.
+    for id in ("unused","splitLinked","shortcutLinked","recurringLinked","pnlLinked"):
+        fields=arow(actor,id,0,"daily_use");fields["balance_revision"]={"stringValue":"reviewed-baseline"}
+        put("accounts/"+id,fields)
+    put("transactions/split-only-history",{**f(_id="split-only-history",user_id=actor,account_id="older",type="expense",amount=1),
+        "splits":{"mapValue":{"fields":{"splitLinked":{"integerValue":"1"}}}}})
+    put("shortcuts/ref-history",f(user_id=actor,detailed_default_account_id="shortcutLinked"))
+    put("recurring_plans/ref-history",f(user_id=actor,toAccountId="recurringLinked"))
+    put("investment_pnl_logs/ref-history",f(user_id=actor,account_id="pnlLinked"))
+    for account in ("splitLinked","shortcutLinked","recurringLinked","pnlLinked"):
+        error=lifecycle(actor,key,"delete-"+account,account,"deleteUnused","reviewed-baseline",False)
+        assert error["message"]=="accountHasHistory",error
+        assert read("accounts/"+account)[0]==200
+    assert not lifecycle(actor,key,"unused-delete","unused","deleteUnused","reviewed-baseline")["replay"]
+    assert read("accounts/unused")[0]==404 and lifecycle(actor,key,"unused-delete","unused","deleteUnused","reviewed-baseline")["replay"]
+    # Standalone legacy identities protected even at zero; no normalization.
+    standalone,skey,sroot=new_owner()
+    fields=arow(standalone,"virtual_daily_use_wallet",0,"daily_use",virtual=True)
+    fields["balance_revision"]={"stringValue":"reviewed-baseline"}
+    put("accounts/virtual_daily_use_wallet",fields,sroot)
+    err=lifecycle(standalone,skey,"legacy-delete","virtual_daily_use_wallet","deleteUnused","reviewed-baseline",False)
+    assert err["message"]=="legacyAccountProtected"
+    assert not lifecycle(standalone,skey,"legacy-archive","virtual_daily_use_wallet","archive","reviewed-baseline")["replay"]
+    assert read("accounts/virtual_daily_use_wallet",skey,sroot)[0]==200
+    print("PASS: account zero/linked archive, reference-aware unused delete, protected legacy, immutable historical row and blocked new usage/replay")
+    # Read-only consistent snapshot + versioned backup dry-run in demo only.
+    restore_owner,bkey,broot=new_owner()
+    cdata={"_id":"food","user_id":restore_owner,"name":"Synthetic Food","type":"expense"}
+    adata={"_id":"cash","user_id":restore_owner,"name":"Cash","type":"cash","kind":"standard","tag":"daily_use","balance":90,"balance_revision":"receipt1"}
+    tdata={"_id":"tx","user_id":restore_owner,"account_id":"cash","category_id":"food","type":"expense",
+        "amount":10,"note":"synthetic","command_revision":"receipt1","datetime":{"__ts":1000}}
+    rdata={"version":1,"owner":restore_owner,"digest":"a"*64,"transaction_id":"tx"}
+    profiledata={"_id":"main","user_id":restore_owner,"total_asset":90}
+    put("categories/food",f(**cdata),broot);put("accounts/cash",f(**adata),broot)
+    tf={k:v for k,v in tdata.items() if k!="datetime"}
+    tf=f(**tf);tf["datetime"]={"timestampValue":"1970-01-01T00:00:01Z"}
+    put("transactions/tx",tf,broot);put("ledger_command_receipts/receipt1",f(**rdata),broot)
+    put("asset_profiles/main",f(**profiledata),broot)
+    import base64,copy
+    png=bytes([137,80,78,71,13,10,26,10])+b"synthetic image fixture content for digest test"
+    iconid="b"*64; icondigest=hashlib.sha256(png).hexdigest()
+    fields=f(version=1,kind="account",format="png",digest=icondigest)
+    fields.update({"png":{"bytesValue":base64.b64encode(png).decode()},
+        "updated_at":{"timestampValue":"2026-01-01T00:00:00Z"}})
+    put("native_icon_assets/"+iconid,fields,broot)
+    icon={"id":iconid,"ref":"users/"+restore_owner+"/native_icon_assets/"+iconid,"kind":"account","format":"png",
+        "digest":icondigest,"size":len(png)}
+    names=["accounts","transactions","categories","budgets","shortcuts","asset_profiles","investment_pnl_logs",
+        "recurring","recurring_plans","recurring_executions","system_notifications","ledger_command_receipts"]
+    docs={name:[] for name in names}
+    for col,id,data in (("accounts","cash",adata),("transactions","tx",tdata),("categories","food",cdata),
+        ("asset_profiles","main",profiledata),("ledger_command_receipts","receipt1",rdata)):
+        docs[col].append({"id":id,"data":data})
+    manifest={"schema_version":3,"uid":restore_owner,"exported_at":"2026-01-01T00:00:00.000Z",
+        "snapshot_mode":"bounded_read_transaction","user":{"settings":{},"onboarding":{}},"collections":docs,
+        "icon_assets":[icon],"counts":{**{k:len(v) for k,v in docs.items()},"native_icon_assets":1}}
+    def fix_hash(m):
+        m.pop("manifest_hash",None)
+        digest=hashlib.sha256(json.dumps(m,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+        m["manifest_hash"]=digest
+        return m
+    fix_hash(manifest)
+    def preview_manifest(who=bkey,expect=True):
+        return invoke("previewBackupManifest",{"owner":restore_owner,"operation":"preview-backup"},who,expect)
+    def dryrun(m,who=bkey,expect=True):
+        return invoke("validateBackupManifest",{"owner":restore_owner,"operation":"validate-backup","manifest":m},who,expect)
+    snapshot=preview_manifest()
+    assert snapshot["status"]=="Valid" and snapshot["counts"]["ledger_command_receipts"]==1
+    assert snapshot["counts"]["native_icon_assets"]==1 and snapshot["totals"]["totalMinor"]==9000,snapshot
+    assert "collections" not in snapshot and "icon_assets" not in snapshot
+    assert dryrun(manifest)["status"]=="Valid"
+    dryrun(manifest,other,False)
+    altered=copy.deepcopy(manifest);altered["collections"]["accounts"][0]["data"]["balance"]=999
+    dryrun(altered,expect=False) # invalid integrity hash
+    altered=copy.deepcopy(manifest);altered["collections"]["accounts"][0]["data"]["user_id"]="other"
+    dryrun(fix_hash(altered),expect=False)
+    altered=copy.deepcopy(manifest);altered["counts"]["accounts"]=2
+    dryrun(fix_hash(altered),expect=False)
+    altered=copy.deepcopy(manifest);altered["collections"]["accounts"][0]["data"]["balance"]=90.001
+    dryrun(fix_hash(altered),expect=False)
+    altered=copy.deepcopy(manifest);altered["collections"]["transactions"][0]["data"]["account_id"]="unknown"
+    assert "accountReferenceReview" in dryrun(fix_hash(altered))["issues"]
+    altered=copy.deepcopy(manifest);altered["collections"]["ledger_command_receipts"]=[];altered["counts"]["ledger_command_receipts"]=0
+    review=dryrun(fix_hash(altered));assert review["status"]=="Review" and "missingLiveImmutableReceipt" in review["issues"]
+    altered=copy.deepcopy(manifest);altered["collections"]["ledger_command_receipts"][0]["data"]["digest"]="c"*64
+    conflict=dryrun(fix_hash(altered),expect=False);assert conflict["message"]=="immutableReceiptConflict"
+    altered=copy.deepcopy(manifest);altered["icon_assets"]=[];altered["counts"]["native_icon_assets"]=0
+    assert "missingLiveIconReference" in dryrun(fix_hash(altered))["issues"]
+    altered=copy.deepcopy(manifest);altered["icon_assets"][0]["ref"]="users/other/native_icon_assets/"+iconid
+    dryrun(fix_hash(altered),expect=False)
+    old={"schema_version":2,"uid":restore_owner,"exported_at":manifest["exported_at"],"user":manifest["user"],
+         "collections":{k:v for k,v in docs.items() if k!="ledger_command_receipts"}}
+    assert "legacyV2MissingReceiptsAndSnapshot" in dryrun(old)["issues"]
+    assert cash_minor("accounts/cash",bkey,broot)==9000
+    assert read("ledger_command_receipts/receipt1",bkey,broot)[1]["fields"]==f(**rdata)
+    assert read("transactions/tx",bkey,broot)[1]["fields"]["amount"]["integerValue"]=="10"
+    assert read("native_icon_assets/"+iconid,bkey,broot)[1]["fields"]["digest"]["stringValue"]==icondigest
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        reading=pool.submit(preview_manifest)
+        writing=pool.submit(rawpost,restore_owner,"parallel-post","parallel-tx","expense",100,"cash",who=bkey)
+        concurrent_snapshot=reading.result()
+        assert not writing.result()["replay"]
+    counts=concurrent_snapshot["counts"]
+    assert (counts["transactions"],counts["ledger_command_receipts"],concurrent_snapshot["totals"]["totalMinor"]) in ((1,1,9000),(2,2,8900))
+    assert cash_minor("accounts/cash",bkey,broot)==8900
+    print("PASS: actual bounded read-only manifest snapshot, counts/schema/owner/cents/references/hash/receipts/images, legacy Review, zero restore writes")
 if __name__=="__main__":main()

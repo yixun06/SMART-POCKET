@@ -71,3 +71,58 @@ decision and separate user approval.
   unknown attributes remain intact. Legacy missing revisions fail closed for
   correction until an explicit migration baseline is agreed.
 - Budget and Shortcut have separate metadata-only commands with exact fields, amount/type/category/owner and expected mutation revision checks. No ledger effects. Recurring, full account/profile metadata and maintenance restore still need dedicated command contracts and coordinated client rollout.
+
+## Recurrence proof: approved Malaysia business date
+The trusted server validates Asia/Kuala_Lumpur dates and derives a stable
+occurrence receipt and transaction id from plan ID and day; schedule version
+is only the expected revision. Each occurrence's actual balance changes, row,
+execution status, next due cursor and receipt are one transaction. Concurrent
+devices and retries return the same receipt, and editing a completed plan on
+the same day cannot trigger a second posting. Future dates are server-rejected;
+a reviewed overdue occurrence may be posted once per distinct business date.
+Edits cannot silently advance an overdue pending occurrence. All existing
+legacy schedules need explicit reviewed baseline and legacy execution
+reconciliation, including a check for old receipts even if status failed.
+No automatic re-computation of old records. Named time zone calculations
+and midnight/leap/travel tests are synthetic. Old Flutter and iOS clients
+remain unchanged; designated single platform continues until staged rollout.
+## Account lifecycle proof (approved)
+Funded account cannot vanish; explicit balance correction/transfer/valuation is
+required to zero it. Archive preserves the account document ID, name/history
+and zero balance, and excludes it from all new account effects, including Lazy,
+recurrence and shortcut targeting. Previously confirmed receipts replay safely
+without writing. Physical delete checks zero and expected balance revision,
+bounded scan of transaction source/target/split, shortcut defaults, recurring
+and investment P/L references. More than 1000 records in any collection requires
+maintenance review, not assumed absence. Legacy standalone identity is never
+deleted; no live ledger normalization. Direct client account writes/deletes
+remain denied by candidate demo rules.
+## Maintenance-only backup/restore design (approved, read-only proof)
+Schema 3 manifest uses an owner-bound, bounded read-only Firestore transaction
+for accounts, transactions, categories, budget, shortcut/profile/investment,
+recurrence/notifications, immutable receipts, and owned native icon references.
+Hash covers canonical payload and counts; preview returns only hash, counts,
+issues and non-mixed derived totals, no raw ledger/receipt/icon data. Legacy
+schema 2 lacks receipt/snapshot/asset evidence and defaults Review. Dry-run
+validates exact collection/document IDs, owner, cent amounts, relationships,
+digest and live retained receipt/icon inventory. Missing current receipt/icon
+is Review; a different immutable receipt is a conflict. Existing historical
+relationships or unreviewed revisions are marked Review, not reconstructed.
+No backup restore/write endpoint is present.
+
+Maintainability and restore protocol: a full consistent snapshot beyond the
+bounded read transaction requires a verified server-side write freeze, not
+sequential client reads. Before a real maintenance restore, distribute gateway
+clients, reject legacy queued writes, freeze all writes and maintenance-
+affected reads (UI shows maintenance), verify a separate source rollback
+manifest and target hash/owner, explicit approval and lease. More than one
+Firestore transaction requires a durable per-operation journal of bounded
+100-entry batches with verified before/after content hashes. Every batch's
+changes and immutable receipt must commit together, then read-back/verify.
+Uncertain receipt must be checked before retry; unrelated change stops in
+Review. Rollback traverses only proven committed batches in reverse, verifies
+current after-image first, and releases maintenance only when full original
+hash matches. The pure maintenance simulator exercises 250 synthetic records,
+interruption before/after applies and rollback, replay, stale source/lease and
+conflict hold. It is not a Firestore restore implementation. Existing native
+local backup restore remains separate; no live production configuration or data.
