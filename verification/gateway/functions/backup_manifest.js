@@ -26,7 +26,10 @@ function amount(x,{signed=false}={}){
      Math.abs(x*100-Math.round(x*100))>=0.00001||(!signed&&x<0))fail("invalidMoney");
   return Math.round(x*100);
 }
-function timestamp(x){return exact(x,["__ts"])&&Number.isSafeInteger(x.__ts)&&x.__ts>=0&&x.__ts<=253402300799999;}
+function timestamp(x){
+  if(!(exact(x,["__ts"])||exact(x,["__ts","__ns"]))||!Number.isSafeInteger(x.__ts)||x.__ts<0||x.__ts>253402300799999)return false;
+  return x.__ns===undefined||(Number.isSafeInteger(x.__ns)&&x.__ns>=0&&x.__ns<1000000000&&Math.floor(x.__ns/1000000)===x.__ts%1000);
+}
 function manifestHash(m){const {manifest_hash,...content}=m;return hash(content);}
 function makeManifest(uid,exportedAt,user,data,icons){
   const ordered=Object.fromEntries(collections.map(name=>[name,[...(data[name]??[])].sort((a,b)=>Buffer.compare(Buffer.from(a.id),Buffer.from(b.id)))]));
@@ -94,6 +97,7 @@ function validateManifest(m,uid,{liveReceipts=null,liveIcons=null}={}){
     const cents=amount(d.amount,{signed:d.type==="adjustment"});
     if(d.type!=="adjustment"&&cents<=0)fail("invalidMoney");
     if(!timestamp(d.datetime))issues.add("transactionTimeReview");
+    else if(d.datetime.__ns===undefined)issues.add("legacyTimestampPrecisionReview");
     account(d.account_id);
     if(d.type==="transfer"){account(d.to_account_id);if(d.account_id===d.to_account_id||d.category_id!=="transfer")issues.add("transferReferenceReview");}
     else if(d.type==="adjustment"){if(d.category_id!=="adjustment")issues.add("adjustmentReferenceReview");}
