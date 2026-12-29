@@ -559,10 +559,18 @@ struct PocketAccountsScreen: View {
     }
 }
 
+private struct PocketFormAction {
+    var title = "Save"
+    let identifier: String
+    let valid: Bool
+    let perform: () -> Void
+}
+
 private struct SecondarySheet<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     let title: String
     var onKeyboardDone: (() -> Void)? = nil
+    var submit: PocketFormAction? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -571,9 +579,19 @@ private struct SecondarySheet<Content: View>: View {
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .scrollDismissesKeyboard(.interactively)
+                .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+                        if submit != nil { Button("Cancel") { dismiss() } }
+                        else { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) }
+                    }
+                    if let submit {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(submit.title, action: submit.perform)
+                                .disabled(!submit.valid)
+                                .accessibilityIdentifier(submit.identifier)
+                        }
                     }
                     ToolbarItemGroup(placement: .keyboard) {
                         Spacer()
@@ -599,7 +617,8 @@ private struct SecondaryAccountEditor: View {
     @State private var showingInvestment = false
     @State private var amount = ""
     @State private var customProvider = ""
-    private enum Field: Hashable { case name, balance }
+    @State private var initialized = false
+    private enum Field: Hashable { case name, balance, customProvider }
     @FocusState private var focusedField: Field?
     private var candidates: [String] {
         switch account.type {
@@ -610,11 +629,11 @@ private struct SecondaryAccountEditor: View {
         }
     }
     var body: some View {
-        SecondarySheet(title: exists ? "Edit Account" : "Add Account", onKeyboardDone: { focusedField = nil }) {
+        NavigationStack {
             Form {
                 Picker("Type", selection: $account.type) {
                     ForEach(SecondaryPalette.types, id: \.self) { Text($0) }
-                }.pickerStyle(.segmented).onChange(of: account.type) {
+                }.modifier(PocketEditorAdaptivePicker()).onChange(of: account.type) {
                     account.provider = candidates.first ?? ""
                     account.providerLogoPNG = nil
                     customProvider = ""
@@ -638,39 +657,49 @@ private struct SecondaryAccountEditor: View {
                     Toggle("Primary account for this tag", isOn: $account.isPrimary)
                 }
                 Section(account.type == "Bank" ? "Malaysia Provider" : "Provider") {
-                    ForEach(candidates, id: \.self) { provider in
-                        Button {
-                            if account.provider != provider { account.providerLogoPNG = nil }
-                            account.provider = provider
-                            customProvider = ""
-                        } label: {
-                            HStack(spacing: 10) {
-                                PocketProviderAvatar(provider: provider, type: account.type)
-                                Text(provider).foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: account.provider == provider ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(SecondaryPalette.indigo)
+                    NavigationLink {
+                        PocketEditorPicker(title: "Choose Provider", prompt: "Search providers", options: candidates.map { name in
+                            PocketEditorChoice(id: name, title: name,
+                                group: name == "Other" ? "Custom" : account.type,
+                                provider: name, type: account.type, logo: nil)
+                        }, selectedID: candidates.contains(account.provider) ? account.provider : "Other",
+                           prefix: "account.provider.option.") { choice in
+                            if choice.id != account.provider && !(choice.id == "Other" && !candidates.contains(account.provider)) {
+                                account.providerLogoPNG = nil
+                                account.provider = choice.id
+                                customProvider = ""
                             }
-                        }.buttonStyle(.plain)
-                    }
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            PocketProviderAvatar(provider: account.provider, type: account.type, custom: account.providerLogoPNG)
+                            Text(account.provider == "Other" && !customProvider.isEmpty ? customProvider : account.provider)
+                        }.frame(minHeight: 44)
+                    }.accessibilityIdentifier("account.provider.choose")
                     if account.provider == "Other" || !candidates.contains(account.provider) {
                         TextField("Custom Provider Name", text: $customProvider)
+                            .focused($focusedField, equals: .customProvider)
                             .textInputAutocapitalization(.words)
                     }
                     PocketIconUpload(title: "Custom provider logo", data: $account.providerLogoPNG)
                 }
-                Button("Save Account") {
-                    if account.provider == "Other" || !candidates.contains(account.provider) {
-                        account.provider = customProvider.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    account.enteredMinor = Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount)
-                    account.balance = Double(account.enteredMinor ?? 0) / 100
-                    onSave(account)
-                    dismiss()
-                }.frame(maxWidth: .infinity)
-                    .buttonStyle(.glassProminent)
-                    .tint(SecondaryPalette.indigo)
-                    .disabled(account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!exists && Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount) == nil) || ((account.provider == "Other" || !candidates.contains(account.provider)) && customProvider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            }
+            .navigationTitle(exists ? "Edit Account" : "Add Account")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: saveAccount)
+                        .accessibilityIdentifier("Save Account")
+                        .disabled(cannotSave)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focusedField = nil }
+                }
             }
             .sheet(isPresented: $showingAdjustment) {
                 SecondaryAdjustmentForm(account: account, onAdjust: { id, target, note, date in
@@ -693,6 +722,8 @@ private struct SecondaryAccountEditor: View {
                 }
             }
             .onAppear {
+                guard !initialized else { return }
+                initialized = true
                 if exists {
                     amount = account.balance.formatted(.number.grouping(.never).precision(.fractionLength(2)))
                     if !candidates.contains(account.provider) { customProvider = account.provider }
@@ -701,7 +732,20 @@ private struct SecondaryAccountEditor: View {
         }
     }
 
-    private var parsedAmount: Double? { try? Double(amount, format: .number) }
+    private var cannotSave: Bool {
+        account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!exists && Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount) == nil) || ((account.provider == "Other" || !candidates.contains(account.provider)) && customProvider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private func saveAccount() {
+        focusedField = nil
+        if account.provider == "Other" || !candidates.contains(account.provider) {
+            account.provider = customProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        account.enteredMinor = Stage1Ledger.parseMinor(amount.isEmpty ? "0" : amount)
+        account.balance = Double(account.enteredMinor ?? 0) / 100
+        onSave(account)
+        dismiss()
+    }
 }
 
 private struct SecondaryInvestmentForm: View {
@@ -713,8 +757,12 @@ private struct SecondaryInvestmentForm: View {
     @State private var date = Date()
     @State private var error: String?
     @State private var confirming = false
+    private func review() {
+        guard Stage1Ledger.parseMinor(target) != nil else { error = "Enter a valid nonnegative value."; return }
+        confirming = true
+    }
     var body: some View {
-        SecondarySheet(title: "Update Investment Value") {
+        SecondarySheet(title: "Update Investment Value", submit: PocketFormAction(title: "Review", identifier: "investment.review", valid: Stage1Ledger.parseMinor(target) != nil, perform: review)) {
             Form {
                 Text("Current value: " + ringgit(Int(account.currentMinor ?? 0)))
                 TextField("New value", text: $target).keyboardType(.decimalPad)
@@ -722,10 +770,6 @@ private struct SecondaryInvestmentForm: View {
                 DatePicker("Date", selection: $date)
                 Text("Performance is the change from the current account value.").font(.caption)
                 if let error { Text(error).foregroundStyle(.red) }
-                Button("Review Update") {
-                    guard Stage1Ledger.parseMinor(target) != nil else { error = "Enter a valid nonnegative value."; return }
-                    confirming = true
-                }.accessibilityIdentifier("investment.review")
             }
             .confirmationDialog("Update the actual investment value?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Confirm Update") {
@@ -745,8 +789,16 @@ private struct SecondaryAdjustmentForm: View {
     @State private var note = ""
     @State private var date = Date()
     @State private var error: String?
+    private func save() {
+        guard let value = Stage1Ledger.parseMinor(target), value >= 0 else {
+            error = "Enter a valid nonnegative balance."
+            return
+        }
+        if let message = onAdjust?(account.id, value, note, date) { error = message }
+        else { dismiss() }
+    }
     var body: some View {
-        SecondarySheet(title: "Adjust Balance") {
+        SecondarySheet(title: "Adjust Balance", submit: PocketFormAction(title: "Save", identifier: "adjustment.save", valid: (Stage1Ledger.parseMinor(target) ?? -1) >= 0, perform: save)) {
             Form {
                 Text("Current balance: " + secondaryMoney(account.balance, "RM"))
                 TextField("Target balance", text: $target).keyboardType(.decimalPad)
@@ -756,14 +808,6 @@ private struct SecondaryAdjustmentForm: View {
                     Text("This manual correction does not affect investment performance.").font(.caption)
                 }
                 if let error { Text(error).foregroundStyle(.red) }
-                Button("Save Adjustment") {
-                    guard let value = Stage1Ledger.parseMinor(target), value >= 0 else {
-                        error = "Enter a valid nonnegative balance."
-                        return
-                    }
-                    if let message = onAdjust?(account.id, value, note, date) { error = message }
-                    else { dismiss() }
-                }.accessibilityIdentifier("adjustment.save")
             }
         }
     }
@@ -783,8 +827,12 @@ private struct SecondaryGoalsEditor: View {
         try? Stage1AllocationGoal.make(enabled: active, percentages: draft, tolerance: goal.tolerance)
     }
 
+    private func save() {
+        guard let candidate else { return }
+        if let problem = onSave(candidate) { error = problem } else { dismiss() }
+    }
     var body: some View {
-        SecondarySheet(title: "Asset Allocation Goals") {
+        SecondarySheet(title: "Asset Allocation Goals", submit: PocketFormAction(title: "Save", identifier: "Save Goals", valid: candidate != nil, perform: save)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     Toggle("Enable Allocation Goal", isOn: $active)
@@ -838,12 +886,7 @@ private struct SecondaryGoalsEditor: View {
                         }
                     }.pocketSecondaryCard()
                     if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-                    Button("Save Goals") {
-                        guard let candidate else { return }
-                        if let problem = onSave(candidate) { error = problem } else { dismiss() }
-                    }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
-                        .disabled(candidate == nil)
-                }.padding(20)
+                    }.padding(20)
             }
             .onAppear { draft = goal.percentages; active = goal.enabled }
         }
@@ -1099,7 +1142,7 @@ struct PocketStatsScreen: View {
             Picker("Investment period", selection: $monthly) {
                 Text("Daily").tag(false)
                 Text("Monthly").tag(true)
-            }.pickerStyle(.segmented)
+            }.modifier(PocketEditorAdaptivePicker())
             let relevant = investmentEntries.filter { Calendar.current.isDate($0.date, equalTo: month, toGranularity: monthly ? .year : .month) }
             if relevant.isEmpty {
                 Text("No investment P/L data").font(.subheadline).foregroundStyle(.secondary)
@@ -1524,7 +1567,7 @@ struct PocketSettingsScreen: View {
                             ForEach(PocketAppearance.allCases) { option in
                                 Text(option.title).tag(option)
                             }
-                        }.pickerStyle(.segmented).accessibilityIdentifier("settings.appearance")
+                        }.modifier(PocketEditorAdaptivePicker()).accessibilityIdentifier("settings.appearance")
                         Text("System follows your iPhone settings.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -1704,18 +1747,17 @@ private struct SecondaryProfileEditor: View {
     @State private var error: String?
     @FocusState private var focused: Bool
 
+    private func save() {
+        let updated = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = onSave(updated) { error = problem } else { dismiss() }
+    }
     var body: some View {
-        SecondarySheet(title: "Edit Profile", onKeyboardDone: { focused = false }) {
+        SecondarySheet(title: "Edit Profile", onKeyboardDone: { focused = false }, submit: PocketFormAction(title: "Save", identifier: "Save", valid: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft.count <= 100, perform: save)) {
             Form {
                 Section("Profile") {
                     TextField("Display Name", text: $draft).textContentType(.nickname).focused($focused)
                 }
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
-                Button("Save") {
-                    let updated = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let problem = onSave(updated) { error = problem } else { dismiss() }
-                }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).tint(SecondaryPalette.indigo)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.count > 100)
             }.onAppear { draft = name }
         }
     }
@@ -1745,7 +1787,7 @@ private struct SecondaryCategoriesEditor: View {
                 Section {
                     Picker("Category type", selection: $filter) {
                         ForEach(["All", "Expense", "Income"], id: \.self) { Text($0).tag($0) }
-                    }.pickerStyle(.segmented).accessibilityIdentifier("categories.filter")
+                    }.modifier(PocketEditorAdaptivePicker()).accessibilityIdentifier("categories.filter")
                     Text("\(filtered.count) of \(categories.count) categories")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1802,14 +1844,10 @@ private struct SecondaryCategoriesEditor: View {
         .sheet(item: $editTarget) { item in
             SecondaryCategoryForm(draft: item, editing: categories.contains(where: { $0.id == item.id }), onSave: onSave)
         }
-        .confirmationDialog("Delete category?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }), titleVisibility: .visible, presenting: deleteTarget) { target in
-            Button("Delete unused category", role: .destructive) { removeCategory(target.id, replacement: nil) }
-            ForEach(categories.filter { $0.kind == target.kind && $0.id != target.id }) { replacement in
-                Button("Reassign to \(replacement.name) and delete") { removeCategory(target.id, replacement: replacement.id) }
+        .sheet(item: $deleteTarget) { target in
+            PocketCategoryRemovalReview(target: target, replacements: categories.filter { $0.kind == target.kind && $0.id != target.id }) { replacement in
+                removeCategory(target.id, replacement: replacement)
             }
-            Button("Cancel", role: .cancel) { deleteTarget = nil }
-        } message: { target in
-            Text("Delete \(target.name)? Existing transactions are preserved. Choose a category of the same type to reassign history.")
         }
         .alert("Category not deleted", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
@@ -1819,6 +1857,43 @@ private struct SecondaryCategoriesEditor: View {
     private func removeCategory(_ id: UUID, replacement: UUID?) {
         deleteTarget = nil
         error = onDelete(id, replacement)
+    }
+}
+
+/// Picking a replacement does not delete anything. The separate final destructive
+/// action names both categories before any changes are submitted to the ledger.
+private struct PocketCategoryRemovalReview: View {
+    @Environment(\.dismiss) private var dismiss
+    let target: Stage1Category
+    let replacements: [Stage1Category]
+    let remove: (UUID?) -> Void
+    @State private var replacement: UUID?
+    @State private var confirming = false
+    private var chosen: Stage1Category? { replacements.first { $0.id == replacement } }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Delete \(target.name)?").font(.headline)
+                    Text("Transactions are kept. If this category is in use, select a replacement of the same type.")
+                    PocketChoiceLink(title: "Replacement category", options: replacements.map(PocketEditorChoice.category),
+                                     selected: replacement, identifier: "category.replacement", set: { replacement = $0 })
+                }
+                Section {
+                    Button(chosen == nil ? "Delete unused category" : "Reassign and delete", role: .destructive) {
+                        confirming = true
+                    }
+                }
+            }
+            .navigationTitle("Remove category")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .confirmationDialog("Delete \(target.name)?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Delete \(target.name)", role: .destructive) { remove(replacement) }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(chosen.map { "References will move to \($0.name)." } ?? "Only an unused category can be deleted.") }
+        }
     }
 }
 
@@ -2080,26 +2155,20 @@ private struct SecondaryRecurringForm: View {
                 Text("Expense").tag(Stage1Kind.expense)
                 Text("Income").tag(Stage1Kind.income)
                 Text("Transfer").tag(Stage1Kind.transfer)
-            }
+            }.modifier(PocketEditorAdaptivePicker())
             TextField("Note (optional)", text: $note).focused($focused, equals: .note)
         }
     }
     private var accountSection: some View {
         Section("Account and category") {
-            Picker("Account", selection: $accountID) {
-                Text("Select account").tag(Optional<UUID>.none)
-                ForEach(accountOptions) { Text($0.name).tag(Optional($0.id)) }
-            }.accessibilityIdentifier("recurring.account")
+            PocketChoiceLink(title: "Account", options: accountOptions.map(PocketEditorChoice.account),
+                             selected: accountID, identifier: "recurring.account", set: { accountID = $0 })
             if kind == .transfer {
-                Picker("Destination", selection: $targetID) {
-                    Text("Select destination").tag(Optional<UUID>.none)
-                    ForEach(accounts.filter { $0.id != accountID }) { Text($0.name).tag(Optional($0.id)) }
-                }
+                PocketChoiceLink(title: "Destination", options: accounts.filter { $0.id != accountID }.map(PocketEditorChoice.account),
+                                 selected: targetID, identifier: "recurring.target", set: { targetID = $0 })
             } else {
-                Picker("Category", selection: $categoryID) {
-                    Text("Select category").tag(Optional<UUID>.none)
-                    ForEach(categoryOptions) { Text($0.name).tag(Optional($0.id)) }
-                }.accessibilityIdentifier("recurring.category")
+                PocketChoiceLink(title: "Category", options: categoryOptions.map(PocketEditorChoice.category),
+                                 selected: categoryID, identifier: "recurring.category", set: { categoryID = $0 })
             }
         }
     }
@@ -2111,16 +2180,13 @@ private struct SecondaryRecurringForm: View {
         }
     }
     var body: some View {
-        SecondarySheet(title: draft.existing == nil ? "Add Recurring Transaction" : "Edit Recurring Transaction") {
+        SecondarySheet(title: draft.existing == nil ? "Add Recurring Transaction" : "Edit Recurring Transaction", onKeyboardDone: { focused = nil }, submit: PocketFormAction(identifier: "Save Recurring Plan", valid: draftPlan != nil, perform: save)) {
             Form {
                 transactionSection
                 accountSection
                 scheduleSection
-                Button("Save Recurring Plan", action: save).frame(maxWidth: .infinity)
-                    .buttonStyle(.glassProminent).disabled(draftPlan == nil)
             }
             .scrollDismissesKeyboard(.interactively)
-            .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { focused = nil } } }
             .alert("Unable to save recurring plan", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }

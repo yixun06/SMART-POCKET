@@ -464,8 +464,8 @@ final class PreviewUITests: XCTestCase {
         capture("40-budget-warning")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Add Expense"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.navigationBars["New Transaction"].buttons["Close"].waitForExistence(timeout: 15))
-        app.navigationBars["New Transaction"].buttons["Close"].tap()
+        XCTAssertTrue(app.navigationBars["New Transaction"].buttons["Cancel"].waitForExistence(timeout: 15))
+        app.navigationBars["New Transaction"].buttons["Cancel"].tap()
         XCTAssertTrue(total.waitForExistence(timeout: 15))
         XCTAssertEqual(try cents(), before)
 
@@ -557,6 +557,75 @@ final class PreviewUITests: XCTestCase {
             XCTAssertTrue(separate.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "RM 3.50")).firstMatch.exists)
         }
         capture("39-shortcut-history")
+    }
+
+    @MainActor
+    func testEditorActionsAtAccessibilitySizeInDarkMode() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY", "-AppleInterfaceStyle", "Dark",
+                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
+                                "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Layout.AX." + UUID().uuidString]
+        app.launch()
+        let add = app.tabBars.buttons["Add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 20)); add.tap()
+        let editor = app.navigationBars["New Transaction"]
+        XCTAssertTrue(editor.buttons["Cancel"].waitForExistence(timeout: 15))
+        XCTAssertTrue(editor.buttons["Save Transaction"].exists)
+        XCTAssertFalse(editor.buttons["Save Transaction"].isEnabled)
+        let source = app.buttons["transaction.account.Account"]
+        for _ in 0..<8 where !source.isHittable { app.swipeUp() }
+        XCTAssertTrue(source.isHittable)
+        capture("05-large-type-editor-system-dark")
+        editor.buttons["Cancel"].tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+    }
+
+    /// All data comes from a new local fixture suite. No Firebase identity or credential.
+    @MainActor
+    func testCompactEditorsAndSearchablePickers() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_MY",
+                                "-smart-pocket-native-parity-lazy", "NO", "-stage1-test-suite", "Layout." + UUID().uuidString]
+        app.launch()
+        let add = app.tabBars.buttons["Add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 20)); add.tap()
+        let editor = app.navigationBars["New Transaction"]
+        let save = editor.buttons["Save Transaction"]
+        XCTAssertTrue(save.waitForExistence(timeout: 15)); XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(editor.buttons["Cancel"].isHittable)
+        app.buttons["Transfer"].tap()
+        let target = app.buttons["transaction.account.Destination"]
+        for _ in 0..<4 where !target.isHittable { app.swipeUp() }
+        XCTAssertTrue(target.isHittable)
+        XCTAssertGreaterThanOrEqual(target.frame.minY, editor.frame.maxY - 2)
+        XCTAssertTrue(save.isHittable)
+        capture("01-transfer-form-no-floating-save")
+        target.tap()
+        let find = app.searchFields.firstMatch
+        XCTAssertTrue(find.waitForExistence(timeout: 15)); find.tap(); find.typeText("Cash")
+        let cash = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "transaction.account.option.Destination.", "Cash")).firstMatch
+        XCTAssertTrue(cash.waitForExistence(timeout: 15)); capture("02-search-destination")
+        cash.tap(); XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        XCTAssertTrue(target.label.contains("Cash")); XCTAssertTrue(save.isHittable)
+        editor.buttons["Cancel"].tap()
+
+        app.tabBars.buttons["Accounts"].tap()
+        let maybank = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "accounts.row.", "Maybank")).firstMatch
+        for _ in 0..<4 where !maybank.isHittable { app.swipeUp() }
+        XCTAssertTrue(maybank.isHittable); maybank.tap()
+        let account = app.navigationBars["Edit Account"]
+        XCTAssertTrue(account.buttons["Save Account"].waitForExistence(timeout: 15))
+        let provider = app.buttons["account.provider.choose"]
+        for _ in 0..<4 where !provider.isHittable { app.swipeUp() }
+        XCTAssertTrue(provider.isHittable); capture("03-account-compact-provider")
+        provider.tap()
+        let bank = app.buttons["account.provider.option.Maybank"]
+        XCTAssertTrue(find.waitForExistence(timeout: 15)); find.tap(); find.typeText("Maybank")
+        XCTAssertTrue(bank.waitForExistence(timeout: 15)); XCTAssertTrue(bank.isSelected)
+        capture("04-filtered-provider-with-checkmark"); bank.tap()
+        XCTAssertTrue(account.buttons["Save Account"].waitForExistence(timeout: 15))
+        account.buttons["Cancel"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Accounts"].waitForExistence(timeout: 15))
     }
 
     @MainActor
@@ -770,7 +839,7 @@ final class PreviewUITests: XCTestCase {
         amount.typeText("10")
         XCTAssertEqual(amount.value as? String, "10")
         XCTAssertTrue(app.toolbars.buttons["Done"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Save Transaction"].exists)
+        XCTAssertTrue(app.navigationBars["New Transaction"].buttons["Save Transaction"].isHittable)
         capture("11-amount-keyboard")
         app.toolbars.buttons["Done"].tap()
         let description = app.textFields["Description"]
@@ -814,7 +883,7 @@ final class PreviewUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.navigationBars["Edit Transaction"].waitForExistence(timeout: 5))
         capture("10-edit-transaction")
-        app.navigationBars["Edit Transaction"].buttons["Close"].tap()
+        app.navigationBars["Edit Transaction"].buttons["Cancel"].tap()
         XCTAssertTrue(app.navigationBars["All Transactions"].waitForExistence(timeout: 5))
         app.navigationBars["All Transactions"].buttons["Back"].tap()
         XCTAssertTrue(total.waitForExistence(timeout: 5))
@@ -823,7 +892,7 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(saveTransaction.waitForExistence(timeout: 5))
         XCTAssertFalse(saveTransaction.isEnabled)
         capture("34-transaction-invalid")
-        app.navigationBars["New Transaction"].buttons["Close"].tap()
+        app.navigationBars["New Transaction"].buttons["Cancel"].tap()
         XCTAssertTrue(total.waitForExistence(timeout: 5))
     }
 
@@ -890,7 +959,7 @@ final class PreviewUITests: XCTestCase {
         app.buttons["5"].tap()
         XCTAssertTrue(app.staticTexts["Amount (MYR)"].exists)
         capture("13-lazy-entry-dark")
-        app.navigationBars["New Transaction"].buttons["Close"].tap()
+        app.navigationBars["New Transaction"].buttons["Cancel"].tap()
         for name in ["Home", "Accounts", "Stats", "Settings"] {
             let tab = app.tabBars.buttons[name]
             tab.tap()
@@ -899,7 +968,7 @@ final class PreviewUITests: XCTestCase {
             for _ in 0..<2 {
                 app.tabBars.buttons["Add"].tap()
                 XCTAssertTrue(app.navigationBars["New Transaction"].waitForExistence(timeout: 15), "Add from \(name)")
-                app.navigationBars["New Transaction"].buttons["Close"].tap()
+                app.navigationBars["New Transaction"].buttons["Cancel"].tap()
                 XCTAssertTrue(tab.waitForExistence(timeout: 10))
                 XCTAssertTrue(tab.isSelected)
             }
@@ -955,7 +1024,7 @@ final class PreviewUITests: XCTestCase {
         XCTAssertTrue(invalidSave.waitForExistence(timeout: 5))
         XCTAssertFalse(invalidSave.isEnabled)
         capture("35-goals-invalid")
-        app.navigationBars["Asset Allocation Goals"].buttons["Close"].tap()
+        app.navigationBars["Asset Allocation Goals"].buttons["Cancel"].tap()
         goals.tap()
         XCTAssertTrue(app.navigationBars["Asset Allocation Goals"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["Daily Use percentage"].value as? String, "40")
@@ -1030,19 +1099,19 @@ final class PreviewUITests: XCTestCase {
         for _ in 0..<4 where !saveAccount.isHittable { app.swipeUp() }
         XCTAssertTrue(saveAccount.waitForExistence(timeout: 5))
         XCTAssertFalse(saveAccount.isEnabled)
-        app.navigationBars["Add Account"].buttons["Close"].tap()
+        app.navigationBars["Add Account"].buttons["Cancel"].tap()
         let existing = app.staticTexts["Maybank Savings"]
         if !existing.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(existing.waitForExistence(timeout: 5))
         existing.tap()
         XCTAssertTrue(app.navigationBars["Edit Account"].waitForExistence(timeout: 5))
         capture("29-edit-account")
-        app.navigationBars["Edit Account"].buttons["Close"].tap()
+        app.navigationBars["Edit Account"].buttons["Cancel"].tap()
         app.tabBars.buttons["Settings"].tap()
         app.buttons["settings.profile"].tap()
         XCTAssertTrue(app.navigationBars["Edit Profile"].waitForExistence(timeout: 5))
         capture("30-profile")
-        app.navigationBars["Edit Profile"].buttons["Close"].tap()
+        app.navigationBars["Edit Profile"].buttons["Cancel"].tap()
         let budget = app.buttons["settings.Monthly Budget"]
         if !budget.isHittable { app.scrollViews.firstMatch.swipeUp() }
         budget.tap()
@@ -1066,7 +1135,7 @@ final class PreviewUITests: XCTestCase {
         for _ in 0..<4 where !saveRecurring.exists { app.swipeUp() }
         XCTAssertTrue(saveRecurring.waitForExistence(timeout: 8))
         XCTAssertFalse(saveRecurring.isEnabled)
-        app.navigationBars["Add Recurring Transaction"].buttons["Close"].tap()
+        app.navigationBars["Add Recurring Transaction"].buttons["Cancel"].tap()
         app.navigationBars["Recurring Transactions"].buttons["Close"].tap()
         let mode = app.buttons["settings.Operating Mode"]
         if !mode.isHittable { app.scrollViews.firstMatch.swipeUp() }
@@ -1226,7 +1295,7 @@ final class PreviewUITests: XCTestCase {
         app.toolbars.buttons["Done"].tap()
         app.buttons["adjustment.save"].tap()
         XCTAssertTrue(app.navigationBars["Edit Account"].waitForExistence(timeout: 5))
-        app.navigationBars["Edit Account"].buttons["Close"].tap()
+        app.navigationBars["Edit Account"].buttons["Cancel"].tap()
         let updated = app.buttons[rowID]
         XCTAssertTrue(updated.waitForExistence(timeout: 5))
         XCTAssertTrue(updated.label.contains("RM 12.34"))
@@ -1287,7 +1356,7 @@ final class PreviewUITests: XCTestCase {
         app.buttons["investment.review"].tap()
         app.buttons["Confirm Update"].tap()
         XCTAssertTrue(app.navigationBars["Edit Account"].waitForExistence(timeout: 5))
-        app.navigationBars["Edit Account"].buttons["Close"].tap()
+        app.navigationBars["Edit Account"].buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons[rowID].label.contains("17.50"))
         app.tabBars.buttons["Home"].tap()
         let viewAll = app.buttons["View All"]

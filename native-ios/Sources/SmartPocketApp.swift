@@ -1076,9 +1076,28 @@ private struct PocketTransactionSheet: View {
     private var kinds: [Stage1Category] {
         let names = kind == .income ? ["Salary", "Business", "Other"] : ["Bills", "Education", "Food", "Health", "Shopping"]
         let preferred = names.compactMap { name in availableCategories.first(where: { $0.name == name }) }
-        return preferred + availableCategories.filter { candidate in !preferred.contains(where: { $0.id == candidate.id }) }
+        var visible = preferred
+        if visible.isEmpty { visible = Array(availableCategories.prefix(5)) }
+        if let selectedCategory, !visible.contains(where: { $0.id == selectedCategory.id }) {
+            visible.append(selectedCategory)
+        }
+        return visible
     }
-    @State private var expandedAccountMenu: String?
+    private func saveTransaction() {
+        focusedField = nil
+        guard let cents, kind != .transfer || account != target else { return }
+        let label = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard kind == .transfer || selectedCategory != nil else { return }
+        let selected = kind == .transfer ? nil : selectedCategory
+        let next = PocketEntry(id: entry?.id ?? UUID(), title: label.isEmpty ? (kind == .transfer ? "Transfer" : (selected?.name ?? "Other")) : label, minorUnits: cents, kind: kind, account: account, target: kind == .transfer ? target : nil, category: selected.flatMap { PocketCategory(rawValue: $0.name) }, date: date, categoryID: selected?.id, categoryName: selected?.name, categoryIcon: selected?.icon)
+        do {
+            let over = try ledger?.budgetExcess(for: Stage1Kind(rawValue: next.kind.rawValue) ?? .transfer, minor: Int64(next.minorUnits), date: next.date, replacing: editing ? next.id : nil) ?? 0
+            if over > 0 {
+                budgetWarning = "This expense exceeds the monthly budget by " + ringgit(Int(over)) + "."
+                pendingBudgetEntry = next
+            } else { commitEntry(next) }
+        } catch { saveError = "Unable to calculate the monthly budget. No transaction was saved." }
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -1094,7 +1113,7 @@ private struct PocketTransactionSheet: View {
                 VStack(alignment: .leading, spacing: 26) {
                     Picker("Transaction type", selection: $kind) {
                         ForEach(EntryKind.allCases.filter { $0 != .adjustment && $0 != .investment }) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented)
+                    }.modifier(PocketEditorAdaptivePicker())
                     VStack(alignment: .leading, spacing: 10) {
                         caption("AMOUNT")
                         HStack(spacing: 10) {
@@ -1113,7 +1132,7 @@ private struct PocketTransactionSheet: View {
                             HStack {
                                 caption("CATEGORY")
                                 Spacer()
-                                Button("Manage") { showingCategories = true }.font(.subheadline)
+                                Button("See all") { showingCategories = true }.font(.subheadline)
                                     .accessibilityIdentifier("transaction.category.manage")
                             }
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -1129,8 +1148,8 @@ private struct PocketTransactionSheet: View {
                                                 .frame(width: 52, height: 52)
                                                 .background(selected ? palette.tint : PocketPalette.card, in: RoundedRectangle(cornerRadius: 16))
                                                 .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? PocketPalette.blue : PocketPalette.line, lineWidth: 1) }
-                                            Text(value.name).font(.caption.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                                        }.frame(width: 75)
+                                            Text(value.name).font(.caption.weight(.medium)).foregroundStyle(.primary).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                        }.frame(width: dynamicTypeSize.isAccessibilitySize ? 120 : 75)
                                     }.buttonStyle(.plain)
                                     .accessibilityAddTraits(selectedCategoryID == value.id ? .isSelected : [])
                                 }
@@ -1172,54 +1191,33 @@ private struct PocketTransactionSheet: View {
             .background(PocketPalette.canvas)
             .navigationTitle(editing ? "Edit Transaction" : "New Transaction")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(PocketPalette.canvas, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: saveTransaction)
+                        .accessibilityIdentifier(lazyMode && !editing ? "Add " + kind.rawValue : "Save Transaction")
+                        .disabled(cents == nil || (kind == .transfer && account == target) || (kind != .transfer && selectedCategory == nil))
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") { focusedField = nil }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                if focusedField == nil {
-                Button {
-                    guard let cents, kind != .transfer || account != target else { return }
-                    let label = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard kind == .transfer || selectedCategory != nil else { return }
-                    let selected = kind == .transfer ? nil : selectedCategory
-                    let next = PocketEntry(id: entry?.id ?? UUID(), title: label.isEmpty ? (kind == .transfer ? "Transfer" : (selected?.name ?? "Other")) : label, minorUnits: cents, kind: kind, account: account, target: kind == .transfer ? target : nil, category: selected.flatMap { PocketCategory(rawValue: $0.name) }, date: date, categoryID: selected?.id, categoryName: selected?.name, categoryIcon: selected?.icon)
-                    do {
-                        let over = try ledger?.budgetExcess(for: Stage1Kind(rawValue: next.kind.rawValue) ?? .transfer, minor: Int64(next.minorUnits), date: next.date, replacing: editing ? next.id : nil) ?? 0
-                        if over > 0 {
-                            budgetWarning = "This expense exceeds the monthly budget by " + ringgit(Int(over)) + "."
-                            pendingBudgetEntry = next
-                        } else { commitEntry(next) }
-                    } catch { saveError = "Unable to calculate the monthly budget. No transaction was saved." }
-                } label: {
-                    Text(lazyMode && !editing ? "Add " + kind.rawValue : "Save Transaction").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .controlSize(.large)
-                .disabled(cents == nil || (kind == .transfer && account == target) || (kind != .transfer && selectedCategory == nil))
-                .padding(.horizontal, 18).padding(.vertical, 12)
-                }
-            }
             .sheet(isPresented: $showingCategories) {
                 NavigationStack {
-                    List(availableCategories) { option in
-                        Button {
-                            selectedCategoryID = option.id
-                            showingCategories = false
-                        } label: {
-                            HStack { PocketCategoryGlyph(key: option.icon, custom: option.customIconPNG); Text(option.name) }
-                        }
-                            .accessibilityIdentifier("transaction.category.option." + option.name)
-                    }.navigationTitle("Categories")
+                    PocketEditorPicker(title: "Categories", prompt: "Search categories",
+                                       options: availableCategories.map(PocketEditorChoice.category), selectedID: selectedCategoryID?.uuidString ?? "",
+                                       prefix: "transaction.category.option.") { choice in
+                        if let id = UUID(uuidString: choice.id) { selectedCategoryID = id }
+                    }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showingCategories = false } } }
                 }.presentationDragIndicator(.visible)
             }
             .onChange(of: kind) { _, value in
-                expandedAccountMenu = nil
                 if selectedCategory == nil {
                     let preferred = value == .income ? "Salary" : "Bills"
                     selectedCategoryID = availableCategories.first(where: { $0.name == preferred })?.id ?? availableCategories.first?.id
@@ -1234,7 +1232,7 @@ private struct PocketTransactionSheet: View {
             Picker("Quick transaction type", selection: $kind) {
                 Text("Expense").tag(EntryKind.expense)
                 Text("Income").tag(EntryKind.income)
-            }.pickerStyle(.segmented)
+            }.modifier(PocketEditorAdaptivePicker())
             Text("RM " + (amount.isEmpty ? "0.00" : amount))
                 .font(.system(.largeTitle, weight: .bold)).monospacedDigit()
                 .accessibilityLabel("Amount (MYR)")
@@ -1283,40 +1281,30 @@ private struct PocketTransactionSheet: View {
     private func accountMenu(selection: Binding<UUID>, name: String) -> some View {
         let choices = name == "Destination" ? accounts : accounts.filter { $0.type.lowercased() != "investment" }
         let selected = choices.first(where: { $0.id == selection.wrappedValue })
-        return VStack(spacing: 0) {
-            Button {
-                focusedField = nil
-                expandedAccountMenu = expandedAccountMenu == name ? nil : name
-            } label: {
-                HStack(spacing: 12) {
-                    if let selected {
-                        PocketProviderAvatar(provider: selected.provider, type: selected.type, custom: selected.providerLogoPNG)
-                        Text(selected.name).foregroundStyle(.primary)
-                    } else { Text("Select account") }
-                    Spacer()
-                    Image(systemName: expandedAccountMenu == name ? "chevron.up" : "chevron.down").foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
-            }.buttonStyle(.plain).accessibilityIdentifier("transaction.account." + name)
-            if expandedAccountMenu == name {
-                ForEach(choices) { option in
-                    Button {
-                        selection.wrappedValue = option.id
-                        expandedAccountMenu = nil
-                    } label: {
-                        HStack(spacing: 12) {
-                            PocketProviderAvatar(provider: option.provider, type: option.type, custom: option.providerLogoPNG, size: 34)
-                            Text(option.name).foregroundStyle(.primary)
-                            Spacer()
-                            if option.id == selection.wrappedValue { Image(systemName: "checkmark").foregroundStyle(PocketPalette.blue) }
-                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(option.id == selection.wrappedValue ? PocketPalette.lavender : Color.clear)
-                    }.buttonStyle(.plain)
-                        .accessibilityAddTraits(option.id == selection.wrappedValue ? .isSelected : [])
-                        .accessibilityIdentifier("transaction.account.option." + name + "." + option.id.uuidString)
-                }
+        let title = name == "Destination" || kind == .income ? "Destination Account" : "Source Account"
+        return NavigationLink {
+            PocketEditorPicker(title: title, prompt: "Search accounts", options: choices.map { row in
+                PocketEditorChoice(id: row.id.uuidString, title: row.name, group: row.type,
+                                   provider: row.provider, type: row.type, logo: row.providerLogoPNG)
+            }, selectedID: selection.wrappedValue.uuidString, prefix: "transaction.account.option." + name + ".") { choice in
+                guard let id = UUID(uuidString: choice.id) else { return }
+                selection.wrappedValue = id
             }
-        }.background(PocketPalette.card, in: RoundedRectangle(cornerRadius: 14))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+        } label: {
+            HStack(spacing: 12) {
+                if let selected {
+                    PocketProviderAvatar(provider: selected.provider, type: selected.type, custom: selected.providerLogoPNG)
+                    Text(selected.name).foregroundStyle(.primary)
+                } else { Text("Select account") }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .frame(minHeight: 44).padding(.horizontal, 12).padding(.vertical, 4)
+            .background(PocketPalette.card, in: RoundedRectangle(cornerRadius: 14)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title + ", " + (selected?.name ?? "Select account"))
+        .accessibilityIdentifier("transaction.account." + name)
     }
 
     private func caption(_ title: String) -> some View {
@@ -1449,6 +1437,12 @@ private struct PocketShortcutEditor: View {
         !draft.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && validMinor != nil && choices.contains(where: { $0.id == draft.categoryID }) &&
         (!draft.useDefaultAccount || lazyMode || eligible.contains(where: { $0.id == draft.detailedDefaultID }))
     }
+    private func save() {
+        focus = nil
+        guard let value = validMinor else { return }
+        draft.minor = value
+        if let problem = onSave(draft) { error = problem } else { dismiss() }
+    }
     var body: some View {
         NavigationStack {
             Form {
@@ -1457,10 +1451,9 @@ private struct PocketShortcutEditor: View {
                     TextField("Amount (MYR)", text: $amount).keyboardType(.decimalPad).focused($focus, equals: .amount)
                     Picker("Type", selection: $draft.kind) {
                         Text("Expense").tag(Stage1Kind.expense); Text("Income").tag(Stage1Kind.income)
-                    }.onChange(of: draft.kind) { _, _ in if !choices.contains(where: { $0.id == draft.categoryID }), let first = choices.first { draft.categoryID = first.id } }
-                    Picker("Category", selection: $draft.categoryID) {
-                        ForEach(choices) { category in Text(category.name).tag(category.id) }
-                    }
+                    }.modifier(PocketEditorAdaptivePicker()).onChange(of: draft.kind) { _, _ in if !choices.contains(where: { $0.id == draft.categoryID }), let first = choices.first { draft.categoryID = first.id } }
+                    PocketChoiceLink(title: "Category", options: choices.map(PocketEditorChoice.category), selected: draft.categoryID,
+                                     identifier: "shortcut.category", set: { if let id = $0 { draft.categoryID = id } }, allowClear: false)
                 }
                 Section("Account") {
                     Toggle("Use default account", isOn: $draft.useDefaultAccount)
@@ -1470,24 +1463,19 @@ private struct PocketShortcutEditor: View {
                         }
                         Text("Lazy Mode still allocates expenses to Daily Use, with the configured Savings fallback; income goes to Savings.").font(.footnote)
                     } else if draft.useDefaultAccount {
-                        Picker("Default account", selection: $draft.detailedDefaultID) {
-                            Text("Select account").tag(Optional<UUID>.none)
-                            ForEach(eligible) { Text($0.name).tag(Optional($0.id)) }
-                        }
+                        PocketChoiceLink(title: "Default account", options: eligible.map(PocketEditorChoice.account), selected: draft.detailedDefaultID,
+                                         identifier: "shortcut.defaultAccount", set: { draft.detailedDefaultID = $0 })
                         if draft.requiresDetailedReconfirmation { Text("Save here to reconfirm the Detailed account.").font(.footnote) }
                     }
                 }
-                Button("Save Shortcut") {
-                    guard let value = validMinor else { return }
-                    draft.minor = value
-                    if let problem = onSave(draft) { error = problem } else { dismiss() }
-                }.frame(maxWidth: .infinity).buttonStyle(.glassProminent).disabled(!canSave)
             }
             .navigationTitle(exists ? "Edit Shortcut" : "Add Shortcut")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly) }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).accessibilityIdentifier("Save Shortcut").disabled(!canSave) }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { focus = nil } }
             }
             .alert("Unable to save shortcut", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK", role: .cancel) { error = nil } } message: { Text(error ?? "") }
@@ -1575,10 +1563,8 @@ private struct PocketShortcutReview: View {
             } else if shortcut.useDefaultAccount && !pendingReconfirmation {
                 Text(confirmedAccountName)
             } else {
-                Picker("Account", selection: $choice) {
-                    Text("Select account").tag(Optional<UUID>.none)
-                    ForEach(eligible) { Text($0.name).tag(Optional($0.id)) }
-                }
+                PocketChoiceLink(title: "Account", options: eligible.map(PocketEditorChoice.account), selected: choice,
+                                 identifier: "shortcut.reviewAccount", set: { choice = $0 })
                 if shortcut.useDefaultAccount && pendingReconfirmation {
                     Text("Reconfirm the default account after switching to Detailed Mode. This step does not record a transaction.").font(.footnote)
                     Button("Confirm Default Account", action: confirmDefault).disabled(!validChoice)
