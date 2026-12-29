@@ -44,6 +44,8 @@ jobs:
           unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS FIREBASE_CONFIG
           flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos lib/data/services/shared_gateway_client.dart lib/data/services/shared_gateway_firebase_bridge.dart lib/data/services/account_credentials.dart lib/data/services/auth_service.dart lib/application/controllers/authentication_controller.dart lib/presentation/views/settings/settings_page.dart
           dart verification/gateway/account_choice_proof.dart
+          swiftc -swift-version 5 native-ios/Sources/SharedLedgerCommandContract.swift native-ios/Sources/SharedGatewayClient.swift native-ios/Sources/LiveGatewayCommandService.swift verification/gateway/native_journal_proof.swift -o "$RUNNER_TEMP/native-journal-proof"
+          "$RUNNER_TEMP/native-journal-proof"
           flutter test --dart-define=SMART_POCKET_GATEWAY_DEMO=true test/demo_gateway_workspace_test.dart
           npm install --prefix verification/gateway/functions --ignore-scripts --no-audit --no-fund
           export SP_CATEGORY_METADATA=1
