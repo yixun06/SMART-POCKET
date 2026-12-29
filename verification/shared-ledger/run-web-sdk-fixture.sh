@@ -17,4 +17,4 @@ python3 verification/shared-ledger/local_sdk_server.py "$work" &
 server=$!
 for i in $(seq 1 25); do if curl -fsS http://127.0.0.1:8765/firebase-sdk.js >/dev/null 2>&1; then break; fi; sleep 1; done
 curl -fsS http://127.0.0.1:8765/firebase-sdk.js >/dev/null
-flutter test --platform chrome --dart-define=SHARED_COMMAND_EMULATOR=true verification/shared-ledger/sdk_web_test.dart
+flutter test --platform chrome --dart-define=SHARED_COMMAND_EMULATOR=true test/shared_ledger_web_sdk_fixture.dart
