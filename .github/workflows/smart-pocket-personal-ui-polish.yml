@@ -1,0 +1,49 @@
+name: Smart Pocket personal UI polish simulator
+on:
+  push:
+    branches: [fix/native-personal-icons-categories]
+    paths: ['native-ios/**', '.github/workflows/smart-pocket-personal-ui-polish.yml']
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: native-ios
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Boot isolated iPhone simulator (no production credentials)
+        id: sim
+        run: |
+          set -euo pipefail
+          python3 ../.github/scripts/check-swift-utf8.py
+          brew install xcodegen
+          xcodegen generate
+          udid="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; a=[v for k,vs in d.items() if "iOS-" in k and int(k.split("iOS-")[-1].split("-")[0]) >= 26 for v in vs if v.get("isAvailable") and v["name"].startswith("iPhone")]; assert a; print(next((v for v in a if v["name"]=="iPhone 17 Pro"),a[0])["udid"])')"
+          xcrun simctl bootstatus "$udid" -b
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Synthetic UI acceptance (appearance, category editor, shortcut)
+        env:
+          DEVICE: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project SmartPocketNative.xcodeproj -scheme SmartPocketNative -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ui-polish.xcresult" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 600 -only-testing:SmartPocketPreviewUITests/PocketCategoryIconCatalogTests -only-testing:SmartPocketPreviewUITests/PreviewUITests/testPersonalAppearanceAndCategoryListPreview -only-testing:SmartPocketPreviewUITests/PreviewUITests/testCustomCategoryPersistsAndCanBeUsedForExpense -only-testing:SmartPocketPreviewUITests/PreviewUITests/testShortcutCreationRelaunchAndLazyExpense test
+      - name: Export genuine synthetic simulator attachments
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/ui-polish-screens"
+          if [ -d "$RUNNER_TEMP/ui-polish.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ui-polish.xcresult" --output-path "$RUNNER_TEMP/ui-polish-screens"
+          fi
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smart-pocket-ui-polish-synthetic-screens
+          path: ${{ runner.temp }}/ui-polish-screens
+          if-no-files-found: warn
+          retention-days: 7
