@@ -1,0 +1,35 @@
+name: Smart Pocket production read services synthetic acceptance
+on:
+  push:
+    branches: [feature/native-production-read-services]
+    paths: ['native-ios/**', '.github/workflows/smart-pocket-native-production-read-services.yml']
+permissions:
+  contents: read
+jobs:
+  live-read-trial:
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup isolated simulator and emulator
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          npm install --prefix "$RUNNER_TEMP/firebase-emulator-tools" firebase-tools@15.0.0
+          echo "$RUNNER_TEMP/firebase-emulator-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          xcrun simctl list devices available --json | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; phones=[d for runtime, entries in devices.items() if "iOS-" in runtime and int(runtime.split("iOS-")[-1].split("-")[0]) >= 26 for d in entries if d["name"].startswith("iPhone") and d["isAvailable"]]; assert phones, "No iOS 26+ iPhone simulator"; print("DEVICE=" + phones[0]["udid"])' >> "$GITHUB_ENV"
+      - name: Compile and verify live read with synthetic Firebase records
+        run: |
+          set -euo pipefail
+          test ! -f native-ios/LocalFirebase/GoogleService-Info.plist
+          test ! -f native-ios/LocalFirebase/GoogleDeviceAcceptance.plist
+          bash native-ios/firebase-emulator-preflight.sh --live-read-trial
