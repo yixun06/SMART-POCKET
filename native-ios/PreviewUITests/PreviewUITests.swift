@@ -659,16 +659,27 @@ final class PreviewUITests: XCTestCase {
         XCTAssertLessThan(bounds.maxY - header.frame.minY, limit, "Provider must not cover the full editor")
         XCTAssertLessThan(list.frame.height, limit, "Provider list must be bounded")
         let initialHeaderY = header.frame.minY
-        let initialY = list.frame.minY
+        let initialFrame = list.frame
         let initialRowY = firstRow.frame.midY
+        // Lazy List removes offscreen rows, invalidating the containing()
+        // lookup above. Resolve the viewport's independent topology now.
+        let containers = collection.exists ? app.collectionViews : app.tables
+        let matches = containers.allElementsBoundByIndex.enumerated().filter { $0.element.frame == initialFrame }
+        XCTAssertEqual(matches.count, 1, "Identify exactly one provider viewport")
+        guard let index = matches.first?.offset else { return XCTFail("Missing provider viewport") }
+        let viewport = containers.element(boundBy: index)
+        let containerCount = containers.count
         capture("04-provider-initial-bounds")
-        list.swipeUp()
+        viewport.swipeUp()
         XCTAssertEqual(header.frame.minY, initialHeaderY, accuracy: 12)
-        XCTAssertEqual(list.frame.minY, initialY, accuracy: 12, "Scroll rows, not the underlying form")
+        XCTAssertEqual(containers.count, containerCount)
+        XCTAssertTrue(viewport.exists)
+        XCTAssertEqual(viewport.frame.minY, initialFrame.minY, accuracy: 12, "Scroll rows, not the underlying form")
+        XCTAssertEqual(viewport.frame.height, initialFrame.height, accuracy: 12, "The selection viewport must not grow while scrolling")
         XCTAssertTrue(!firstRow.exists || !firstRow.isHittable || firstRow.frame.midY < initialRowY - 14,
                       "Scrolling must actually move the options inside the sheet")
         capture("04a-provider-bounded-scrolled")
-        list.swipeDown()
+        viewport.swipeDown()
         XCTAssertTrue(find.waitForExistence(timeout: 15)); find.tap(); find.typeText("Maybank")
         XCTAssertTrue(bank.waitForExistence(timeout: 15)); XCTAssertTrue(bank.isSelected)
         capture("04-filtered-provider-with-checkmark"); bank.tap()
