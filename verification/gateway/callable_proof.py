@@ -127,7 +127,7 @@ def main():
         return invoke("submitBalanceCommand",{"owner":uid,"operation":op,"account":account,"action":action,
             "expected":expected,"target":target,"metadata":metadata,"note":"synthetic trace"},who,expect)
     def meta(kind="bank"):
-        return {"name":"Synthetic","provider":"Synthetic provider","type":kind,"isLiquid":True,"accountNumber":"","tag":""}
+        return {"name":"Synthetic","provider":"Synthetic provider","type":kind,"isLiquid":True,"accountNumber":"","tag":"investment" if kind=="investment" else "daily_use"}
     def trace(op,collection="transactions"):
         return root+"/"+collection+"/balance_"+hashlib.sha256(op.encode()).hexdigest()
     newacc=root+"/accounts/new_bank"
@@ -287,4 +287,109 @@ def main():
     assert patch(root+"/recurring_executions/"+occurrence,f(status="failed"),token)==403
     assert get(receipts+occurrence,other)[0]==403
     print("PASS: recurrence Malaysia business-day atomic receipt, concurrent devices, same-day edit/retry, future block, legacy review, overdue guard, no partial balance")
+    # Approved compatible account classification and exact Lazy preview/submit:
+    # explicit real entity allocations, reviewed standalone balances, zero
+    # routing sentinel only, mixed funded virtual Review, no false asset sum.
+    def new_owner():
+        actor,key=signup()
+        return actor,key,f"{base}/users/{actor}"
+    actor,key,lroot=new_owner()
+    def put(path,fields,rt=lroot):
+        assert request(8080,"PATCH","/v1/"+rt+("/"+path if path else ""),{"fields":fields},"owner")[0]==200
+    def read(path,who=key,rt=lroot):
+        return request(8080,"GET","/v1/"+rt+("/"+path if path else ""),token=who)
+    def arow(actor,id,minors,tag,primary=False,type="bank",virtual=False,liquid=True,age=1):
+        fields=f(_id=id,user_id=actor,type=type,kind="investment" if type=="investment" else "standard",tag=tag)
+        fields["balance"]={"doubleValue":minors/100}
+        fields["is_primary"]={"booleanValue":primary};fields["is_virtual"]={"booleanValue":virtual}
+        fields["is_liquid"]={"booleanValue":liquid};fields["created_at"]={"timestampValue":f"2026-01-0{age}T00:00:00Z"}
+        return fields
+    def assets(actor,key,expect=True):
+        return invoke("readAssetProjection",{"owner":actor,"operation":"read-projection"},key,expect)
+    def lazybody(actor,op,amount,tag=None):
+        return {"owner":actor,"operation":op,"kind":"expense","amount":amount,"category":"food",
+            "poolTag":tag,"note":"synthetic lazy fixture","eventMillis":1000}
+    def preview(body,who=key,expect=True):
+        return invoke("previewLazyLedger",body,who,expect)
+    def submit(body,result,who=key,expect=True):
+        return invoke("submitLazyLedger",{**body,"preview":result,"transaction":body["operation"]+"-row"},who,expect)
+    def cash_minor(path,who=key,rt=lroot):
+        v=read(path,who,rt)[1]["fields"]["balance"]
+        return round(float(v.get("doubleValue",v.get("integerValue")))*100)
+    put("accounts/primary",arow(actor,"primary",1075,"daily_use",True,age=2))
+    put("accounts/older",arow(actor,"older",500,"daily_use"))
+    put("accounts/savings",arow(actor,"savings",3000,"savings"))
+    put("accounts/investment",arow(actor,"investment",10000,"investment",type="investment",liquid=False))
+    put("accounts/virtual_daily_use_wallet",arow(actor,"virtual_daily_use_wallet",0,"daily_use",virtual=True))
+    put("categories/food",f(user_id=actor,type="expense"))
+    put("asset_profiles/main",f(user_id=actor,total_asset=999999))
+    base_projection=assets(actor,key)
+    assert base_projection=={"mode":"detailed","totalMinor":14575,"liquidMinor":4575,"entityCount":4},base_projection
+    body=lazybody(actor,"lazy1",2000)
+    preview(body,expect=False) # opt-in savings fallback not configured
+    put("",{"settings":{"mapValue":{"fields":{"lazy_allow_savings_fallback":{"booleanValue":True}}}}})
+    pv=preview(body)
+    assert pv["allocation"]=={"primary":1075,"older":500,"savings":425}
+    assert pv["deductionOrder"]==["primary","older","savings"]
+    assert pv["mode"]=="detailed" and pv["fallbackWarnings"]
+    # Another actual ledger posting changes the preview. Stale allocation
+    # cannot silently select a different account or partially post.
+    def rawpost(actor,op,tx,kind,amount,account,target=None,category="food",who=key,expect=True):
+        payload={"owner":actor,"operation":op,"transaction":tx,"expected":None,
+            "desired":posting(kind=kind,amount=amount,account=account,target=target,category=category)}
+        return invoke("submitLedgerCommand",payload,who,expect)
+    assert not rawpost(actor,"prior-expense","prior-row","expense",100,"primary")["replay"]
+    err=submit(body,pv,expect=False);assert err["message"]=="allocationChanged"
+    assert read("transactions/lazy1-row")[0]==404 and read("ledger_command_receipts/lazy1")[0]==404
+    pv2=preview(body)
+    assert pv2["allocation"]=={"primary":975,"older":500,"savings":525}
+    assert not submit(body,pv2)["replay"] and submit(body,pv2)["replay"]
+    assert cash_minor("accounts/primary")==0 and cash_minor("accounts/older")==0 and cash_minor("accounts/savings")==2475
+    assert cash_minor("accounts/virtual_daily_use_wallet")==0
+    derived=assets(actor,key)
+    assert derived["totalMinor"]==12475 and derived["liquidMinor"]==2475
+    assert read("asset_profiles/main")[1]["fields"]["total_asset"]["integerValue"]=="999999" # cache not changed
+    # Preserve original Flutter UI: ordinary balance can transfer into
+    # investment (no income/expense); investment cannot be ordinary source.
+    assert not rawpost(actor,"invest-in","invest-row","transfer",500,"savings","investment","transfer")["replay"]
+    assert cash_minor("accounts/investment")==10500 and cash_minor("accounts/savings")==1975
+    rawpost(actor,"invest-out","bad-redemption","transfer",100,"investment","savings","transfer",expect=False)
+    rawpost(actor,"investment-expense","bad-invest-expense","expense",100,"investment",expect=False)
+    rawpost(actor,"sentinel-direct","bad-sentinel","expense",100,"virtual_daily_use_wallet",expect=False)
+    assert assets(actor,key)["totalMinor"]==12475
+    assert assets(actor,key)["liquidMinor"]==1975
+    # Shortcut routing keeps the virtual token and real Detailed account,
+    # without touching either account or including a phantom asset.
+    desired={"label":"Lazy shortcut","category":"food","amount":500,"type":"expense","useDefault":True,
+        "defaultAccount":"virtual_daily_use_wallet","poolTag":"daily_use","detailedAccount":"savings","reconfirm":False,"icon":None}
+    sc={"owner":actor,"operation":"route-shortcut","shortcut":"route","action":"upsert","expected":None,"desired":desired}
+    assert not invoke("submitShortcutCommand",sc,key)["replay"]
+    assert read("shortcuts/route")[1]["fields"]["detailed_default_account_id"]["stringValue"]=="savings"
+    assert read("shortcuts/route")[1]["fields"]["default_pool_tag"]["stringValue"]=="daily_use"
+    sc["operation"]="wrong-pool";sc["shortcut"]="wrong-pool";sc["desired"]={**desired,"poolTag":"savings"}
+    invoke("submitShortcutCommand",sc,key,False)
+    assert assets(actor,key)["totalMinor"]==12475
+
+    # Standalone legacy IDs are persisted entity balances, not fake totals.
+    # Preserve their IDs and existing amounts; mixed funded legacy later fails
+    # closed with no writes, requiring operator review instead of normalization.
+    legacy,lkey,lbase=new_owner()
+    put("accounts/virtual_daily_use_wallet",arow(legacy,"virtual_daily_use_wallet",1250,"daily_use",True,virtual=True),lbase)
+    put("accounts/lazy_savings_primary",arow(legacy,"lazy_savings_primary",2000,"savings",True),lbase)
+    put("categories/food",f(user_id=legacy,type="expense"),lbase)
+    assert assets(legacy,lkey)=={"mode":"reviewedStandalone","totalMinor":3250,"liquidMinor":3250,"entityCount":2}
+    lb=lazybody(legacy,"legacy-expense",500)
+    lp=preview(lb,lkey);assert lp["deductionOrder"]==["virtual_daily_use_wallet"]
+    assert not submit(lb,lp,lkey)["replay"] and submit(lb,lp,lkey)["replay"]
+    assert cash_minor("accounts/virtual_daily_use_wallet",lkey,lbase)==750
+    assert assets(legacy,lkey)["totalMinor"]==2750
+    put("accounts/real_mixed",arow(legacy,"real_mixed",1000,"daily_use"),lbase)
+    error=assets(legacy,lkey,False);assert error["message"]=="mixedLedgerReview"
+    newlb=lazybody(legacy,"mixed-expense",100)
+    err=preview(newlb,lkey,False);assert err["message"]=="mixedLedgerReview"
+    rawpost(legacy,"mixed-direct","mixed-row","expense",100,"real_mixed",who=lkey,expect=False)
+    assert read("transactions/mixed-row",lkey,lbase)[0]==404
+    assert cash_minor("accounts/virtual_daily_use_wallet",lkey,lbase)==750
+    assert cash_minor("accounts/real_mixed",lkey,lbase)==1000
+    print("PASS: approved Lazy real/standalone scope classification, stale confirmed allocation, 0 virtual routing, mixed Review, derived asset and ordinary-to-investment transfer without double count")
 if __name__=="__main__":main()

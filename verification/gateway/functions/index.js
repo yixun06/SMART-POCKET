@@ -20,6 +20,57 @@ if (process.env.FUNCTIONS_EMULATOR !== "true" ||
 }
 const cap = 100_000_000_000;
 
+const {allocateReviewed}=require("./reviewed_allocation");
+const virtualPoolTags=Object.freeze({virtual_daily_use_wallet:"daily_use",virtual_savings_pool:"savings",virtual_investment_pool:"investment",
+  lazy_daily_use_primary:"daily_use",lazy_savings_primary:"savings",lazy_investment_primary:"investment"});
+function poolTagOf(id){return Object.hasOwn(virtualPoolTags,id)?virtualPoolTags[id]:null;}
+function investmentAccount(a){return String(a.type??"").toLowerCase()==="investment"||String(a.kind??"").toLowerCase()==="investment";}
+async function readLedgerScope(tx,root,uid){
+  const snap=await tx.get(root.collection("accounts").limit(1001));
+  if(snap.size>1000)fail("failed-precondition","boundedAccountReview");
+  const real=new Map(), legacy=new Map();
+  for(const doc of snap.docs){
+    const d=doc.data(), id=doc.id;
+    if(d.user_id!==uid||(d._id!=null&&d._id!==id))fail("failed-precondition","accountIdentityReview");
+    const b=minor(d.balance);
+    if(b<0)fail("failed-precondition","negativeBalanceReview");
+    const pool=poolTagOf(id);
+    if(pool){
+      if(typeof d.tag!=="string"||d.tag.trim().toLowerCase()!==pool)
+        fail("failed-precondition","legacyAccountReview");
+      legacy.set(id,{d,b,doc});
+    }else{
+      if(id.startsWith("virtual_")||id.startsWith("lazy_")||d.is_virtual===true)
+        fail("failed-precondition","legacyAccountReview");
+      real.set(id,{d,b,doc});
+    }
+  }
+  if(real.size>0&&[...legacy.values()].some(a=>a.b!==0))
+    fail("failed-precondition","mixedLedgerReview");
+  // With actual detailed accounts, a zero-balance virtual pool is only a
+  // routing sentinel. Pure standalone legacy accounts remain actual entities
+  // (including their old lazy_ or migrated virtual_ IDs); never merge/delete.
+  const mode=real.size>0||legacy.size===0?"detailed":"reviewedStandalone";
+  return {mode,entities:mode==="detailed"?real:legacy,ignoredRouting:mode==="detailed"?legacy:new Map()};
+}
+function accountEntity(scope,id){
+  const row=scope.entities.get(id);
+  if(!row)fail("failed-precondition","routingOrMissingAccount");
+  return row;
+}
+function permitsInvestment(post,id){
+  return post==null||post.kind==="transfer"&&post.target===id;
+}
+function validatePostingAccount(row,id,old,next){
+  if(!investmentAccount(row.d))return;
+  // Existing UI excludes investment from ordinary source selection, but
+  // allows transfer into investment. Inverting an already-valid transfer
+  // as an explicit edit/delete is a correction, not a new redemption.
+  if((old&&posting(old).has(id)&&!permitsInvestment(old,id))||
+     (next&&posting(next).has(id)&&!permitsInvestment(next,id)))
+    fail("failed-precondition","investmentSourceNotAllowed");
+}
+
 function fail(code = "invalid-argument", name = "invalid") { throw new HttpsError(code, name); }
 function isID(x) { return typeof x==="string" && Buffer.byteLength(x)>0 && Buffer.byteLength(x)<=512 && !x.includes("/") && x!=="." && x!==".."; }
 function exact(obj, keys) { return obj!==null && typeof obj==="object" && !Array.isArray(obj) &&
@@ -108,12 +159,11 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
       const d=(await tx.get(root.collection("categories").doc(r.desired.category))).data();
       if(!d||d.user_id!==uid||d.type!==r.desired.kind||(d.archived===true&&current?.posting.category!==r.desired.category))fail("failed-precondition","categoryMismatch");
     }
-    const updates=new Map();
+    const updates=new Map(),scope=await readLedgerScope(tx,root,uid);
     for(const id of new Set([...old.keys(),...next.keys()])){
-      const snap=await tx.get(accounts.doc(id));
-      const d=snap.data();
-      if(!d||d.user_id!==uid||(d.type==="investment"||d.kind==="investment"))fail("failed-precondition","accountMismatch");
-      const balance=minor(d.balance)+(next.get(id)||0)-(old.get(id)||0);
+      const row=accountEntity(scope,id);
+      validatePostingAccount(row,id,current?.posting??null,r.desired);
+      const balance=row.b+(next.get(id)||0)-(old.get(id)||0);
       if(balance<0||balance>cap)fail("failed-precondition","invalidBalance");
       updates.set(id,balance);
     }
@@ -226,7 +276,7 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
    return exact(x,["name","provider","type","isLiquid","accountNumber","tag"])&&
      smallText(x.name,120)&&x.name.trim().length>0&&smallText(x.provider,120)&&
      ["cash","bank","ewallet","investment"].includes(x.type)&&typeof x.isLiquid==="boolean"&&
-     smallText(x.accountNumber,80)&&smallText(x.tag,80);
+     smallText(x.accountNumber,80)&&typeof x.tag==="string"&&["daily_use","savings","investment"].includes(x.tag.trim().toLowerCase())&&(x.type!=="investment"||x.tag.trim().toLowerCase()==="investment");
  }
  // Opening creates a new account, never overwrites one. Adjustment and investment
  // valuation must carry the account's reviewed current balance and revision. All
@@ -237,7 +287,7 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
    if(!isID(r.account)||!["opening","adjustment","investment"].includes(r.action)||
       !minorNonnegative(r.target)||!smallText(r.note,512)||r.note.trim().length===0)fail();
    if(r.action==="opening"){
-     if(r.expected!==null||!accountMeta(r.metadata))fail();
+     if(r.expected!==null||!accountMeta(r.metadata)||r.account.startsWith("virtual_")||r.account.startsWith("lazy_"))fail();
    }else if(r.metadata!==null||!exact(r.expected,["minor","revision"])||!minorNonnegative(r.expected.minor)||
        !isID(r.expected.revision))fail();
    const m=r.metadata, digest=digestFor("balance-v1",[uid,r.operation,r.account,r.action,
@@ -250,14 +300,15 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
    const pnl=root.collection("investment_pnl_logs").doc(traceID);
    return database.runTransaction(async tx=>{
      const replay=await checkedReceipt(tx,receipt,uid,"balance-v1",digest);if(replay)return replay;
-     const a=await tx.get(account), trace=await tx.get(row), profit=await tx.get(pnl);
+     const a=await tx.get(account), trace=await tx.get(row), profit=await tx.get(pnl),scope=await readLedgerScope(tx,root,uid);
      if(trace.exists||profit.exists)fail("failed-precondition","traceConflict");
      let prior=0, investment=false, name;
      if(r.action==="opening"){
        if(a.exists)fail("failed-precondition","accountExists");
+       if(scope.mode==="reviewedStandalone")fail("failed-precondition","standaloneMigrationReview");
        investment=m.type==="investment";name=m.name.trim();
      }else{
-       const d=a.data();
+       const d=accountEntity(scope,r.account).d;
        if(!d||d.user_id!==uid||d.balance_revision!==r.expected.revision||minor(d.balance)!==r.expected.minor)
          fail("failed-precondition","staleBalance");
        prior=minor(d.balance);investment=d.type==="investment"||d.kind==="investment";name=d.name||"Investment";
@@ -267,7 +318,7 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
      if(r.action==="opening"){
        tx.create(account,{_id:r.account,user_id:uid,name,provider:m.provider.trim(),type:m.type,
          kind:investment?"investment":"standard",balance:r.target/100,balance_revision:r.operation,
-         is_liquid:investment?false:m.isLiquid,account_number:m.accountNumber,tag:m.tag,created_at:now,updated_at:now});
+         is_liquid:investment?false:m.isLiquid,account_number:m.accountNumber,tag:m.tag.trim().toLowerCase(),created_at:now,updated_at:now});
      }else tx.update(account,{balance:r.target/100,balance_revision:r.operation,updated_at:now});
      // Record the explicit opening even if zero, and explicit nonzero corrections.
      if(change!==0||r.action==="opening"){
@@ -322,7 +373,7 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
      minorNonnegative(x.amount)&&x.amount>0&&["expense","income"].includes(x.type)&&
      typeof x.useDefault==="boolean"&&typeof x.reconfirm==="boolean"&&
      (x.defaultAccount===null||isID(x.defaultAccount))&&(x.detailedAccount===null||isID(x.detailedAccount))&&
-     (x.poolTag===null||smallText(x.poolTag,80))&&(x.icon===null||smallText(x.icon,80));
+     (x.poolTag===null||["daily_use","savings","investment"].includes(String(x.poolTag).trim().toLowerCase()))&&(x.icon===null||smallText(x.icon,80));
  }
  exports.submitShortcutCommand=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
    const {database,uid,root,r}=gateCommand(request,["owner","operation","shortcut","action","expected","desired"]);
@@ -338,15 +389,19 @@ exports.submitLedgerCommand = onCall({region:"us-central1", maxInstances:1, minI
      else{
        const cat=ownRecord(await tx.get(root.collection("categories").doc(x.category)),uid,x.type);
        if(cat.archived===true)fail("failed-precondition","targetArchived");
+       const scope=await readLedgerScope(tx,root,uid), routed=poolTagOf(x.defaultAccount),
+         explicitPool=x.poolTag===null?null:x.poolTag.trim().toLowerCase();
+       if(routed&&explicitPool&&routed!==explicitPool)fail("failed-precondition","shortcutPoolMismatch");
        for(const id of new Set([x.defaultAccount,x.detailedAccount].filter(Boolean))){
-         const a=(await tx.get(root.collection("accounts").doc(id))).data();
-         if(!a||a.user_id!==uid||a.archived===true||a.type==="investment"||a.kind==="investment")
-           fail("failed-precondition","shortcutAccountMismatch");
+         if(poolTagOf(id)&&id===x.defaultAccount)continue; // routing only, no debit
+         if(poolTagOf(id)&&scope.mode==="detailed"&&id===x.detailedAccount)continue; // legacy sentinel requires reconfirm
+         const a=accountEntity(scope,id).d;
+         if(a.archived===true||investmentAccount(a))fail("failed-precondition","shortcutAccountMismatch");
        }
        const body={_id:r.shortcut,user_id:uid,label:x.label.trim(),category_id:x.category,amount:x.amount/100,
          type:x.type,use_default_account:x.useDefault,default_account_id:x.defaultAccount,
-         default_pool_tag:x.poolTag,detailed_default_account_id:x.detailedAccount,
-         require_detailed_reconfirm:x.reconfirm,icon:x.icon,mutation_revision:r.operation,
+         default_pool_tag:explicitPool??routed,detailed_default_account_id:x.detailedAccount,
+         require_detailed_reconfirm:x.reconfirm||(scope.mode==="detailed"&&poolTagOf(x.detailedAccount)!==null),icon:x.icon,mutation_revision:r.operation,
          updated_at:FieldValue.serverTimestamp()};
        if(!old.exists){body.created_at=FieldValue.serverTimestamp();tx.create(ref,body);}
        else tx.update(ref,body);
@@ -427,12 +482,11 @@ exports.submitRecurringOccurrence=onCall({region:"us-central1",maxInstances:1,mi
       const cat=ownRecord(await tx.get(root.collection("categories").doc(p.category)),uid,p.kind);
       if(cat.archived===true)fail("failed-precondition","categoryArchived");
     }
-    const updates=new Map(),accounts=root.collection("accounts");
+    const updates=new Map(),accounts=root.collection("accounts"),scope=await readLedgerScope(tx,root,uid);
     for(const [account,delta] of effect){
-      const a=(await tx.get(accounts.doc(account))).data();
-      if(!a||a.user_id!==uid||a.type==="investment"||a.kind==="investment"||a.is_virtual===true)
-        fail("failed-precondition","accountMismatch");
-      const next=minor(a.balance)+delta;
+      const row=accountEntity(scope,account);
+      validatePostingAccount(row,account,null,p);
+      const next=row.b+delta;
       if(next<0||next>cap)fail("failed-precondition","invalidBalance");
       updates.set(account,next);
     }
@@ -487,11 +541,9 @@ exports.submitRecurringPlan=onCall({region:"us-central1",maxInstances:1,minInsta
       const category=ownRecord(await tx.get(root.collection("categories").doc(template.category)),uid,p.type);
       if(category.archived===true)fail("failed-precondition","categoryArchived");
     }
-    for(const id of posting(template).keys()){
-      const a=(await tx.get(root.collection("accounts").doc(id))).data();
-      if(!a||a.user_id!==uid||a.type==="investment"||a.kind==="investment"||a.is_virtual===true)
-        fail("failed-precondition","accountMismatch");
-    }
+    const scope=await readLedgerScope(tx,root,uid);
+    for(const id of posting(template).keys())
+      validatePostingAccount(accountEntity(scope,id),id,null,template);
     let day=p.startDay;
     if(day<anchor)day=advance(day,Math.ceil((midnight(anchor)-midnight(day))/86400000/p.intervalDays)*p.intervalDays);
     const now=FieldValue.serverTimestamp(), version=(r.expectedVersion??0)+1;
@@ -505,3 +557,95 @@ exports.submitRecurringPlan=onCall({region:"us-central1",maxInstances:1,minInsta
     return {replay:false,affected:1};
   });
  });
+// Trusted preview and atomic confirmation. The request must supply the exact
+// preview, including order, and server recalculates against current owner
+// settings and balance snapshots. No auto-reroute or partial allocation.
+function lazyInputs(r){
+  if(!isID(r.category)||!["expense","income"].includes(r.kind)||!minorNonnegative(r.amount)||r.amount===0||
+      typeof r.eventMillis!=="number"||!Number.isSafeInteger(r.eventMillis)||r.eventMillis<=0||r.eventMillis>253402300799999||
+      !smallText(r.note,512)||(r.poolTag!==null&&!["daily_use","savings","investment"].includes(String(r.poolTag).trim().toLowerCase())))
+    fail();
+}
+async function computeLazy(tx,root,uid,r){
+  const scope=await readLedgerScope(tx,root,uid), cat=ownRecord(await tx.get(root.collection("categories").doc(r.category)),uid,r.kind),
+    profile=await tx.get(root);
+  if(cat.archived===true)fail("failed-precondition","categoryArchived");
+  const rows=[...scope.entities.entries()].map(([id,row])=>({
+    id,documentID:row.doc.id,owner:uid,balanceMinor:row.b,tag:row.d.tag,
+    type:String(row.d.type??""),kind:String(row.d.kind??""),primary:row.d.is_primary===true,
+    virtual:scope.mode==="reviewedStandalone",createdMillis:row.d.created_at instanceof Timestamp?Math.trunc(row.d.created_at.toMillis()):0,
+  }));
+  const plan=allocateReviewed({owner:uid,rows,mode:scope.mode,direction:r.kind,amount:r.amount,tag:r.poolTag,
+    allowSavingsFallback:profile.data()?.settings?.lazy_allow_savings_fallback===true});
+  if(!plan.success)fail("failed-precondition",plan.error);
+  return {plan,scope};
+}
+exports.previewLazyLedger=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+  const {database,uid,root,r}=gateCommand(request,["owner","operation","kind","amount","category","poolTag","note","eventMillis"]);
+  lazyInputs(r);
+  return database.runTransaction(async tx=>{
+    const {plan,scope}=await computeLazy(tx,root,uid,r);
+    return {allocation:plan.allocation,deductionOrder:plan.deductionOrder,fallbackWarnings:plan.fallbackWarnings,mode:scope.mode};
+  });
+});
+exports.submitLazyLedger=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+  const {database,uid,root,r}=gateCommand(request,["owner","operation","transaction","kind","amount","category","poolTag","note","eventMillis","preview"]);
+  lazyInputs(r);
+  const preview=r.preview;
+  if(!isID(r.transaction)||!exact(preview,["allocation","deductionOrder","fallbackWarnings","mode"])||
+     preview.allocation===null||typeof preview.allocation!=="object"||Array.isArray(preview.allocation)||
+     !Array.isArray(preview.deductionOrder)||preview.deductionOrder.length<1||preview.deductionOrder.length>10||
+     !preview.deductionOrder.every(isID)||new Set(preview.deductionOrder).size!==preview.deductionOrder.length||
+     Object.keys(preview.allocation).length!==preview.deductionOrder.length||
+     !preview.deductionOrder.every(id=>minorNonnegative(preview.allocation[id])&&preview.allocation[id]>0)||
+     preview.deductionOrder.reduce((n,id)=>n+preview.allocation[id],0)!==r.amount||
+     !Array.isArray(preview.fallbackWarnings)||preview.fallbackWarnings.length>1||
+     !preview.fallbackWarnings.every(w=>smallText(w,160))||!["detailed","reviewedStandalone"].includes(preview.mode))fail();
+  const digest=digestFor("lazy-ledger-v1",[uid,r.operation,r.transaction,r.kind,r.amount,r.category,r.poolTag,r.note,r.eventMillis,
+    preview.mode,preview.fallbackWarnings,preview.deductionOrder.map(id=>[id,preview.allocation[id]])]);
+  const receipt=root.collection("ledger_command_receipts").doc(r.operation), row=root.collection("transactions").doc(r.transaction);
+  return database.runTransaction(async tx=>{
+    const replay=await checkedReceipt(tx,receipt,uid,"lazy-ledger-v1",digest);if(replay)return replay;
+    const existing=await tx.get(row);
+    if(existing.exists)fail("failed-precondition","transactionExists");
+    const {plan,scope}=await computeLazy(tx,root,uid,r);
+    if(preview.mode!==scope.mode||JSON.stringify(preview.deductionOrder)!==JSON.stringify(plan.deductionOrder)||
+       JSON.stringify(preview.fallbackWarnings)!==JSON.stringify(plan.fallbackWarnings)||
+       preview.deductionOrder.some(id=>preview.allocation[id]!==plan.allocation[id]))
+      fail("failed-precondition","allocationChanged");
+    const now=FieldValue.serverTimestamp();
+    for(const id of plan.deductionOrder){
+      const row=accountEntity(scope,id), next=row.b+(r.kind==="income"?1:-1)*plan.allocation[id];
+      if(next<0||next>cap)fail("failed-precondition","invalidBalance");
+      tx.update(row.doc.ref,{balance:next/100,balance_revision:r.operation,updated_at:now});
+    }
+    const data={_id:r.transaction,user_id:uid,account_id:plan.deductionOrder[0],category_id:r.category,type:r.kind,
+      amount:r.amount/100,note:r.note,source:"manual",command_revision:r.operation,datetime:Timestamp.fromMillis(r.eventMillis),
+      created_at:now,updated_at:now};
+    if(plan.deductionOrder.length>1){
+      const splits=Object.fromEntries(plan.deductionOrder.map(id=>[id,plan.allocation[id]/100]));
+      data.splits=splits;data.split_details=splits;
+    }
+    tx.create(row,data);
+    writeReceipt(tx,receipt,uid,"lazy-ledger-v1",digest,plan.deductionOrder.length);
+    return {replay:false,affected:plan.deductionOrder.length};
+  });
+});
+
+// Existing asset_profiles.total_asset is a derived UI cache, never another
+// source of money. Return totals for the authoritative classified entity set,
+// with no persistence or extra balance. Mixed/funded legacy accounts require
+// Review and never return a deceptively doubled total.
+exports.readAssetProjection=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+  const {database,uid,root}=gateCommand(request,["owner","operation"]);
+  return database.runTransaction(async tx=>{
+    const scope=await readLedgerScope(tx,root,uid);
+    let totalMinor=0,liquidMinor=0;
+    for(const {d,b} of scope.entities.values()){
+      totalMinor+=b;
+      if((d.is_liquid??true)===true)liquidMinor+=b;
+    }
+    if(!Number.isSafeInteger(totalMinor)||!Number.isSafeInteger(liquidMinor))fail("failed-precondition","totalOverflow");
+    return {mode:scope.mode,totalMinor,liquidMinor,entityCount:scope.entities.size};
+  });
+});

@@ -41,3 +41,27 @@ Observed:
 15 source algorithm cases verified on synthetic data, including known legacy
 risk cases; passing a risk-reproduction assertion is not proof it is safe.
 The real source also rejects exact RM0.80 from RM0.10 + RM0.70 due to binary floating residue. The separate pure reviewed integer-cent candidate in functions/reviewed_allocation.js preserves ordering/defaults and cap, fixes that case, refuses mixed ledgers and non-canonical IDs. It is not wired to the gateway or any client and requires the standalone/mixed account migration business decision and trusted service transaction integration before use.
+
+## PO-approved compatible + Review rules
+The candidate gateway now classifies accounts inside owner-scoped transactions.
+True standalone legacy IDs (lazy_*_primary and the three known virtual pools)
+remain persisted entity balances with their old IDs. In detailed ledgers, known
+zero-balance legacy pool rows are routing-only and never mutate or count as
+entities. A funded legacy row together with any actual detailed entity yields
+mixedLedgerReview: no sum, preview or posting; no merge/delete/normalization.
+An unknown virtual prefix or mismatched document identity also fails closed.
+Opening a new detailed account in a standalone ledger requires maintenance
+review, rather than silently mixing the two. Ordinary transfers may fund an
+investment account as the original UI allows, but investment cannot be a new
+ordinary source; reversing an existing valid transfer is correction only.
+Valuation remains explicit. Asset total derives from classified entity balances;
+old asset_profiles.total_asset remains a cache and cannot be another balance.
+
+Lazy preview computes integers with exact source ordering, primary, optional
+owner-settings savings fallback and 10-account cap. Submit recomputes in a
+trusted transaction and compares exact mode, order, warnings and every
+allocated amount; if any change, fail allocationChanged and require review.
+It creates one ledger row and receipt with the actual entity effects only.
+The shortcut virtual pool token is validated as routing metadata, not balance;
+real detailed destination is retained, and legacy detailed sentinels require
+reconfirmation. No live production installation, rules or data change.
