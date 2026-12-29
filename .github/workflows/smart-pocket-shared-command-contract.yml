@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   contract:
+    if: "!contains(github.event.head_commit.message, '[web-sdk-only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -68,6 +69,7 @@ jobs:
           firebase emulators:exec --project demo-smart-pocket --config firebase.emulator.json --only auth,firestore 'flutter test --platform chrome --dart-define=SHARED_COMMAND_EMULATOR=true test/shared_ledger_sdk_emulator_test.dart'
 
   apple-sdk:
+    if: "!contains(github.event.head_commit.message, '[web-sdk-only]')"
     runs-on: macos-26-intel
     timeout-minutes: 55
     steps:

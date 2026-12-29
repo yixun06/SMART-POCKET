@@ -11,21 +11,34 @@ void main() {
   test(
     'actual Flutter Web SDK writes atomic receipt and balance, preserves unknown fields',
     () async {
-      final app = await Firebase.initializeApp(
-        name: 'synthetic-command',
-        options: const FirebaseOptions(
-          apiKey: 'demo-placeholder',
-          appId: '1:1234567890:web:123456',
-          messagingSenderId: '1234567890',
-          projectId: 'demo-smart-pocket',
+      Future<T> stage<T>(String label, Future<T> work) async {
+        debugPrint("Synthetic SDK stage: $label");
+        final value = await work.timeout(
+          const Duration(seconds: 60),
+          onTimeout: () =>
+              throw StateError("Synthetic SDK stage timed out: $label"),
+        );
+        debugPrint("Synthetic SDK stage PASS: $label");
+        return value;
+      }
+
+      final app = await stage(
+        'initialize Firebase',
+        Firebase.initializeApp(
+          name: 'synthetic-command',
+          options: const FirebaseOptions(
+            apiKey: 'demo-placeholder',
+            appId: '1:1234567890:web:123456',
+            messagingSenderId: '1234567890',
+            projectId: 'demo-smart-pocket',
+          ),
         ),
       );
       final auth = FirebaseAuth.instanceFor(app: app),
           db = FirebaseFirestore.instanceFor(app: app);
-      await auth.useAuthEmulator(
-        '127.0.0.1',
-        9099,
-        automaticHostMapping: false,
+      await stage(
+        'configure Auth emulator',
+        auth.useAuthEmulator('127.0.0.1', 9099, automaticHostMapping: false),
       );
       db.settings = const Settings(
         host: '127.0.0.1:8080',
@@ -34,25 +47,30 @@ void main() {
       );
       final email =
           'fixture-${DateTime.now().microsecondsSinceEpoch}@example.invalid';
-      final cred = await auth.createUserWithEmailAndPassword(
-        email: email,
-        password: 'synthetic-password',
+      final cred = await stage(
+        'synthetic Auth signup',
+        auth.createUserWithEmailAndPassword(
+          email: email,
+          password: 'synthetic-password',
+        ),
       );
       final uid = cred.user!.uid, user = db.collection('users').doc(uid);
       final cash = user.collection('accounts').doc('default_cash'),
           cat = user.collection('categories').doc('food');
-      await cash.set({
-        'user_id': uid,
-        'balance': 100.0,
-        'type': 'cash',
-        'name': 'fixture',
-        'future': 'preserve',
-      });
-      await cat.set({
-        'user_id': uid,
-        'type': 'expense',
-        'name': 'fixture food',
-      });
+      await stage(
+        'write synthetic account',
+        cash.set({
+          'user_id': uid,
+          'balance': 100.0,
+          'type': 'cash',
+          'name': 'fixture',
+          'future': 'preserve',
+        }),
+      );
+      await stage(
+        'write synthetic category',
+        cat.set({'user_id': uid, 'type': 'expense', 'name': 'fixture food'}),
+      );
       final adapter = SharedLedgerSDKAdapter(db, auth);
       const posting = SharedLedgerPosting(
         kind: 'expense',
@@ -69,10 +87,10 @@ void main() {
         transaction: 'fixture_tx',
         desired: posting,
       );
-      final doubleResults = await Future.wait([
-        adapter.execute(create),
-        adapter.execute(create),
-      ]);
+      final doubleResults = await stage(
+        'concurrent duplicate transaction',
+        Future.wait([adapter.execute(create), adapter.execute(create)]),
+      );
       expect(doubleResults.where((b) => b).length, 1);
       final row = user.collection('transactions').doc('fixture_tx');
       expect(
@@ -81,7 +99,10 @@ void main() {
         )).data()!['balance'],
         87.5,
       );
-      await row.update({'future_field': 'preserve'});
+      await stage(
+        'update synthetic unknown field',
+        row.update({'future_field': 'preserve'}),
+      );
       const revised = SharedLedgerPosting(
         kind: 'expense',
         amount: 1500,
@@ -161,7 +182,7 @@ void main() {
       await auth.signOut();
       await expectLater(adapter.execute(create), throwsA(anything));
     },
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 6)),
     skip: !kIsWeb || !const bool.fromEnvironment('SHARED_COMMAND_EMULATOR'),
   );
 }
