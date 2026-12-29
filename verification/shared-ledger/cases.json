@@ -1,0 +1,239 @@
+{
+  "owner": "fixture",
+  "initial": {
+    "cash": 10000,
+    "bank": 2000
+  },
+  "steps": [
+    {
+      "operation": "op1",
+      "transaction": "txn",
+      "desired": {
+        "kind": "expense",
+        "amount": 1250,
+        "account": "cash",
+        "target": null,
+        "category": "food",
+        "eventMillis": 1000,
+        "note": "fixture",
+        "allocations": {}
+      },
+      "expect": {
+        "cash": 8750,
+        "bank": 2000
+      }
+    },
+    {
+      "operation": "op1",
+      "transaction": "txn",
+      "desired": {
+        "kind": "expense",
+        "amount": 1250,
+        "account": "cash",
+        "target": null,
+        "category": "food",
+        "eventMillis": 1000,
+        "note": "fixture",
+        "allocations": {}
+      },
+      "replay": true
+    },
+    {
+      "operation": "op1",
+      "transaction": "txn",
+      "desired": {
+        "kind": "expense",
+        "amount": 1251,
+        "account": "cash",
+        "target": null,
+        "category": "food",
+        "eventMillis": 1000,
+        "note": "fixture",
+        "allocations": {}
+      },
+      "error": "conflict"
+    },
+    {
+      "operation": "op2",
+      "transaction": "txn",
+      "expected": "op1",
+      "desired": {
+        "kind": "expense",
+        "amount": 1500,
+        "account": "cash",
+        "target": null,
+        "category": "food",
+        "eventMillis": 1000,
+        "note": "fixture revised",
+        "allocations": {}
+      },
+      "expect": {
+        "cash": 8500,
+        "bank": 2000
+      }
+    },
+    {
+      "operation": "op3",
+      "transaction": "txn",
+      "expected": "op1",
+      "desired": {
+        "kind": "expense",
+        "amount": 500,
+        "account": "cash",
+        "target": null,
+        "category": "food",
+        "eventMillis": 1000,
+        "note": "stale fixture",
+        "allocations": {}
+      },
+      "error": "conflict"
+    },
+    {
+      "operation": "op4",
+      "transaction": "transfer1",
+      "desired": {
+        "kind": "transfer",
+        "amount": 9000,
+        "account": "cash",
+        "target": "bank",
+        "category": "transfer",
+        "eventMillis": 1001,
+        "note": "",
+        "allocations": {}
+      },
+      "error": "insufficient"
+    },
+    {
+      "operation": "op5",
+      "transaction": "transfer1",
+      "desired": {
+        "kind": "transfer",
+        "amount": 1000,
+        "account": "cash",
+        "target": "bank",
+        "category": "transfer",
+        "eventMillis": 1001,
+        "note": "",
+        "allocations": {}
+      },
+      "expect": {
+        "cash": 7500,
+        "bank": 3000
+      }
+    },
+    {
+      "operation": "op6",
+      "transaction": "split1",
+      "desired": {
+        "kind": "expense",
+        "amount": 1500,
+        "account": "cash",
+        "target": null,
+        "category": "food",
+        "eventMillis": 1002,
+        "note": "",
+        "allocations": {
+          "cash": 1000,
+          "bank": 500
+        }
+      },
+      "expect": {
+        "cash": 6500,
+        "bank": 2500
+      }
+    },
+    {
+      "operation": "op7",
+      "transaction": "badSplit",
+      "desired": {
+        "kind": "income",
+        "amount": 1500,
+        "account": "cash",
+        "target": null,
+        "category": "salary",
+        "eventMillis": 1003,
+        "note": "",
+        "allocations": {
+          "cash": 100,
+          "bank": 500
+        }
+      },
+      "error": "invalid"
+    },
+    {
+      "operation": "op8",
+      "transaction": "txn",
+      "expected": "op2",
+      "expect": {
+        "cash": 8000,
+        "bank": 2500
+      }
+    },
+    {
+      "operation": "op1",
+      "transaction": "txn",
+      "desired": {
+        "kind": "expense",
+        "amount": 1250,
+        "account": "cash",
+        "target": null,
+        "category": "food",
+        "eventMillis": 1000,
+        "note": "fixture",
+        "allocations": {}
+      },
+      "replay": true
+    },
+    {
+      "operation": "op9",
+      "transaction": "missing",
+      "desired": {
+        "kind": "expense",
+        "amount": 100,
+        "account": "missing",
+        "target": null,
+        "category": "food",
+        "eventMillis": 1003,
+        "note": "",
+        "allocations": {}
+      },
+      "error": "missingAccount"
+    },
+    {
+      "operation": "op10",
+      "transaction": "forbidden",
+      "actor": "another",
+      "desired": {
+        "kind": "income",
+        "amount": 100,
+        "account": "cash",
+        "target": null,
+        "category": "salary",
+        "eventMillis": 1004,
+        "note": "",
+        "allocations": {}
+      },
+      "error": "ownerMismatch"
+    },
+    {
+      "operation": "unicode",
+      "transaction": "unicode1",
+      "desired": {
+        "kind": "income",
+        "amount": 100,
+        "account": "cash",
+        "target": null,
+        "category": "salary",
+        "eventMillis": 1006,
+        "note": "马币💵/\n",
+        "allocations": {}
+      },
+      "expect": {
+        "cash": 8100,
+        "bank": 2500
+      }
+    }
+  ],
+  "firstCanonicalHex": "323a7631373a66697874757265333a6f7031333a74786e2d313a2d313a373a657870656e7365343a31323530343a636173682d313a343a666f6f64343a31303030373a66697874757265313a30",
+  "unicodeCanonicalHex": "323a7631373a66697874757265373a756e69636f6465383a756e69636f6465312d313a2d313a363a696e636f6d65333a313030343a636173682d313a363a73616c617279343a3130303631323ae9a9ace5b881f09f92b52f0a313a30"
+}

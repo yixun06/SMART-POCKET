@@ -6,11 +6,12 @@ config="$root/firebase.emulator.json"
 candidate="$root/native-ios"
 cd "$root"
 
-export PREFLIGHT_GOOGLE_ONLY=0
+export PREFLIGHT_GOOGLE_ONLY=0 PREFLIGHT_SHARED_COMMAND=0
 case "$#:$*" in
   0:) export PREFLIGHT_HOST_ONLY=0 ;;
   1:--host-only) export PREFLIGHT_HOST_ONLY=1 ;;
   1:--google-only) export PREFLIGHT_HOST_ONLY=0 PREFLIGHT_GOOGLE_ONLY=1 ;;
+  1:--shared-command) export PREFLIGHT_HOST_ONLY=0 PREFLIGHT_SHARED_COMMAND=1 ;;
   *) echo "Usage: bash native-ios/firebase-emulator-preflight.sh [--host-only | --google-only]" >&2; exit 2 ;;
 esac
 
@@ -104,6 +105,9 @@ xcodebuild "${build_args[@]}" build-for-testing
 test_case=testLatestBackupOwnerRulesAndLocalRestore
 if [[ "$PREFLIGHT_GOOGLE_ONLY" == 1 ]]; then
   test_case=testSeededGoogleProviderKeepsOriginalUIDAndOwnerBoundary
+fi
+if [[ "$PREFLIGHT_SHARED_COMMAND" == 1 ]]; then
+  test_case=testSharedCommandSDKAtomicReceipt
 fi
 xcodebuild "${build_args[@]}" \
   -parallel-testing-enabled NO -test-timeouts-enabled YES \

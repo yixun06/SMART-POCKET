@@ -279,6 +279,13 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     }
     #endif
 
+    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_COMMAND_EMULATOR
+    func executeSharedCommand(_ command: SharedLedgerCommand) async throws -> Bool {
+        guard isolatedEmulator else { throw FlutterCloudBackupError.unavailable }
+        return try await SharedLedgerSDKAdapter(firestore: firestore, auth: auth).execute(command)
+    }
+    #endif
+
     func latestBackup() async throws -> FlutterCloudBackupDocument? {
         guard let uid = currentUID, !uid.isEmpty, !uid.contains("/") else {
             throw FlutterCloudBackupError.sessionChanged

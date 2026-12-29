@@ -18,6 +18,8 @@ targets:
     sources:
       - FirebaseEmulatorPreflight/HostApp.swift
       - Sources/Stage1Ledger.swift
+      - Sources/SharedLedgerCommandContract.swift
+      - Sources/SharedLedgerSDKAdapter.swift
       - Sources/FlutterCloudBackup.swift
       - Sources/MonthlyReportPDF.swift
       - Sources/NativeBackupDocument.swift
@@ -45,7 +47,7 @@ targets:
         Debug:
           ENABLE_TESTABILITY: "YES"
           ENABLE_DEBUG_DYLIB: "NO"
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG SMART_POCKET_FIREBASE_BACKUP"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG SMART_POCKET_FIREBASE_BACKUP SMART_POCKET_SHARED_COMMAND_EMULATOR"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.firebaseemulatorhost
         GENERATE_INFOPLIST_FILE: "NO"
@@ -63,6 +65,7 @@ targets:
         link: false
     settings:
       base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SMART_POCKET_SHARED_COMMAND_EMULATOR"
         PRODUCT_BUNDLE_IDENTIFIER: com.yixun.smartpocket.firebaseemulatorhost.tests
         GENERATE_INFOPLIST_FILE: "YES"
         BUNDLE_LOADER: "$(TEST_HOST)"
