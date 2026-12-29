@@ -19,6 +19,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.9.2'
+      - name: Verify exact legacy Flutter allocation and mode mapping against synthetic source
+        run: |
+          set -euo pipefail
+          python3 verification/lazy-parity/generate.py "$RUNNER_TEMP/sp-lazy-fixture.dart"
+          dart "$RUNNER_TEMP/sp-lazy-fixture.dart"
       - name: Verify no direct client writes under candidate gateway rules, demo emulator only
         run: |
           set -euo pipefail

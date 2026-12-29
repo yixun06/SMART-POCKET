@@ -1,5 +1,5 @@
 """Invoke the actual demo callable with Auth emulator-issued Firebase ID tokens."""
-import concurrent.futures,hashlib
+import concurrent.futures,hashlib,json
 from rules_proof import request,signup,base,f
 
 def main():
