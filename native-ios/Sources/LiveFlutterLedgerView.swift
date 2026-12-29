@@ -17,7 +17,7 @@ struct LiveFlutterLedgerView: View {
     @State private var kind = "expense"
     @State private var amount = ""
     @State private var note = ""
-    @State private var error: String?
+    @State private var errorMessage: String?
     @State private var pendingDelete: LiveLedgerDraft?
 
     private var verified: Bool { source.currentUID == ownerUID }
@@ -71,9 +71,10 @@ struct LiveFlutterLedgerView: View {
                         ForEach(FlutterReadCollection.allCases, id: \.self) { value in Text(label(value)).tag(value) }
                     }
                     Label(status(current?.availability), systemImage: current?.availability == .serverObserved ? "checkmark.circle" : "exclamationmark.circle")
-                        .foregroundStyle(current?.availability == .serverObserved ? PocketPalette.positive : .secondary)
+                        .foregroundStyle(current?.availability == .serverObserved ? PocketPalette.positive : Color.secondary)
                     if let last = current?.lastServerObservation {
-                        Text("Last verified: " + last.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                        let dateText: String = last.formatted(date: .abbreviated, time: .shortened)
+                        Text("Last verified: " + dateText).font(.caption)
                     }
                     if current?.availability != .serverObserved && !displayRows.isEmpty {
                         Text("Stale snapshot – no totals or transactions are being committed.").font(.caption).foregroundStyle(.secondary)
@@ -89,7 +90,8 @@ struct LiveFlutterLedgerView: View {
                                     if !row.issues.isEmpty {
                                         Text("Needs review").font(.caption).foregroundStyle(PocketPalette.negative)
                                     } else if let stamp = row.fields["datetime"] as? Timestamp {
-                                        Text(stamp.dateValue().formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                                        let dateText: String = stamp.dateValue().formatted(date: .abbreviated, time: .shortened)
+                                        Text(dateText).font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
                                 Spacer()
@@ -116,7 +118,7 @@ struct LiveFlutterLedgerView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } else { Text("Session not verified. No cloud data is displayed.").foregroundStyle(.secondary) }
-                if let error { Text(error).foregroundStyle(PocketPalette.negative).font(.footnote) }
+                if let errorMessage { Text(errorMessage).foregroundStyle(PocketPalette.negative).font(.footnote) }
             }
             .navigationTitle("Live ledger")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
@@ -149,7 +151,7 @@ struct LiveFlutterLedgerView: View {
         .confirmationDialog("Discard this local draft?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible, presenting: pendingDelete) { draft in
             Button("Discard draft", role: .destructive) {
                 do { try draftStore?.remove(draft.id, verifiedUID: source.currentUID); refreshDrafts() }
-                catch { error = "Draft could not be removed. No cloud changes were made." }
+                catch { errorMessage = "Draft could not be removed. No cloud changes were made." }
                 pendingDelete = nil
             }
         }
@@ -164,18 +166,18 @@ struct LiveFlutterLedgerView: View {
                 projection = value
                 if value.owner == nil { drafts = []; draftStore = nil; draftEntry = false }
             }
-        } catch { error = "Could not verify the live ledger session. No financial data was changed." }
+        } catch { errorMessage = "Could not verify the live ledger session. No financial data was changed." }
     }
     private func refreshDrafts() {
         do { drafts = try draftStore?.load(verifiedUID: source.currentUID) ?? [] }
-        catch { drafts = []; draftStore = nil; error = "Protected local drafts are unavailable." }
+        catch { drafts = []; draftStore = nil; errorMessage = "Protected local drafts are unavailable." }
     }
     private func saveDraft() {
         guard verified, let draftStore, let minor = Stage1Ledger.parseMinor(amount), minor > 0 else { return }
         do {
             try draftStore.append(.init(id: UUID(), createdAt: .now, kind: kind, minor: minor, note: note), verifiedUID: source.currentUID)
             refreshDrafts(); draftEntry = false
-        } catch { error = "Draft could not be saved." }
+        } catch { errorMessage = "Draft could not be saved." }
     }
 }
 #endif
