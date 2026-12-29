@@ -37,4 +37,4 @@ jobs:
           unset FIREBASE_TOKEN GOOGLE_APPLICATION_CREDENTIALS
           cd verification/gateway
           npm install --prefix functions --ignore-scripts --no-audit --no-fund
-          firebase emulators:exec --project demo-smart-pocket --config firebase.gateway-proof.json --only auth,firestore,functions 'node allocation_parity_proof.js && TZ=America/Los_Angeles node recurring_date_proof.js && TZ=Asia/Tokyo node recurring_date_proof.js && python3 rules_proof.py && python3 callable_proof.py'
+          firebase emulators:exec --project demo-smart-pocket --config firebase.gateway-proof.json --only auth,firestore,functions 'node backup_manifest_proof.js && node allocation_parity_proof.js && TZ=America/Los_Angeles node recurring_date_proof.js && TZ=Asia/Tokyo node recurring_date_proof.js && python3 rules_proof.py && python3 callable_proof.py'

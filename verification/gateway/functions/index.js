@@ -693,3 +693,66 @@ exports.submitAccountLifecycle=onCall({region:"us-central1",maxInstances:1,minIn
     return {replay:false,affected:1};
   });
 });
+const {collections:backupCollections,makeManifest,validateManifest}=require("./backup_manifest");
+function encodeBackupValue(x,depth=0){
+  if(depth>40)fail("failed-precondition","unsupportedBackupField");
+  if(x instanceof Timestamp)return {__ts:Math.trunc(x.toMillis())};
+  if(x instanceof Date)return {__ts:x.getTime()};
+  if(x===null||typeof x==="boolean"||typeof x==="string"||(typeof x==="number"&&Number.isFinite(x)))return x;
+  if(Array.isArray(x))return x.map(v=>encodeBackupValue(v,depth+1));
+  // Preserve arbitrary JSON-like unknown fields, but never silently serialize
+  // an unknown SDK type (DocumentReference, GeoPoint, bytes etc) into a different
+  // value which could later corrupt a restore.
+  if(x&&typeof x==="object"&&(Object.getPrototypeOf(x)===Object.prototype||Object.getPrototypeOf(x)===null))
+    return Object.fromEntries(Object.entries(x).map(([k,v])=>[k,encodeBackupValue(v,depth+1)]));
+  fail("failed-precondition","unsupportedBackupField");
+}
+async function backupRows(tx,root,name){
+  const snapshot=await tx.get(root.collection(name).limit(1001));
+  if(snapshot.size>1000)fail("failed-precondition","boundedManifestReview");
+  return snapshot.docs.map(doc=>({id:doc.id,data:encodeBackupValue(doc.data())}));
+}
+async function backupIcons(tx,root,uid){
+  const snapshot=await tx.get(root.collection("native_icon_assets").limit(1001));
+  if(snapshot.size>1000)fail("failed-precondition","boundedManifestReview");
+  return snapshot.docs.map(doc=>{
+    const d=doc.data(),bytes=d.png;
+    if(!(Buffer.isBuffer(bytes)||bytes instanceof Uint8Array)||bytes.length<45||bytes.length>65536||!Buffer.from(bytes).subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))||
+       !["account","category"].includes(d.kind)||d.format!=="png"||d.version!==1||
+       !/^[a-f0-9]{64}$/.test(doc.id)||createHash("sha256").update(bytes).digest("hex")!==d.digest)
+      fail("failed-precondition","iconIntegrityReview");
+    return {id:doc.id,ref:"users/"+uid+"/native_icon_assets/"+doc.id,kind:d.kind,format:"png",digest:d.digest,size:bytes.length};
+  });
+}
+function checkedManifest(manifest,uid,checks={}){
+  try{return validateManifest(manifest,uid,checks);}catch(e){
+    fail("failed-precondition",/^[a-zA-Z]+$/.test(e.message)?e.message:"manifestReview");
+  }
+}
+// Only a read-only transaction, no restore nor export with raw data. Return
+// bounded integrity metadata. Source collections share one snapshot and
+// receipts/icon references are included. No partial multi-batch read fallback.
+exports.previewBackupManifest=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+  const {database,uid,root}=gateCommand(request,["owner","operation"]);
+  return database.runTransaction(async tx=>{
+    const user=await tx.get(root), d=user.data()??{}, rows={};
+    for(const collection of backupCollections)rows[collection]=await backupRows(tx,root,collection);
+    const icons=await backupIcons(tx,root,uid);
+    const manifest=makeManifest(uid,user.readTime.toDate().toISOString(),{settings:encodeBackupValue(d.settings??{}),
+      onboarding:encodeBackupValue(d.onboarding??{})},rows,icons);
+    return checkedManifest(manifest,uid);
+  },{readOnly:true});
+});
+// Validate caller's candidate manifest against currently retained immutable
+// receipt and asset inventory in the same read transaction. No write path.
+exports.validateBackupManifest=onCall({region:"us-central1",maxInstances:1,minInstances:0},async request=>{
+  const database=demoDB(),uid=request.auth?.uid,r=request.data;
+  if(!isID(uid))fail("unauthenticated","authRequired");
+  if(!exact(r,["owner","operation","manifest"])||r.owner!==uid||!isID(r.operation)||
+     Buffer.byteLength(JSON.stringify(r))>1_050_000)fail("invalid-argument","invalidManifest");
+  const root=database.collection("users").doc(uid);
+  return database.runTransaction(async tx=>{
+    const receipts=await backupRows(tx,root,"ledger_command_receipts"),icons=await backupIcons(tx,root,uid);
+    return checkedManifest(r.manifest,uid,{liveReceipts:new Map(receipts.map(r=>[r.id,r.data])),liveIcons:new Map(icons.map(r=>[r.id,r]))});
+  },{readOnly:true});
+});

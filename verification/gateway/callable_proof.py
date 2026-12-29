@@ -447,4 +447,85 @@ def main():
     assert not lifecycle(standalone,skey,"legacy-archive","virtual_daily_use_wallet","archive","reviewed-baseline")["replay"]
     assert read("accounts/virtual_daily_use_wallet",skey,sroot)[0]==200
     print("PASS: account zero/linked archive, reference-aware unused delete, protected legacy, immutable historical row and blocked new usage/replay")
+    # Read-only consistent snapshot + versioned backup dry-run in demo only.
+    restore_owner,bkey,broot=new_owner()
+    cdata={"_id":"food","user_id":restore_owner,"name":"Synthetic Food","type":"expense"}
+    adata={"_id":"cash","user_id":restore_owner,"name":"Cash","type":"cash","kind":"standard","tag":"daily_use","balance":90,"balance_revision":"receipt1"}
+    tdata={"_id":"tx","user_id":restore_owner,"account_id":"cash","category_id":"food","type":"expense",
+        "amount":10,"note":"synthetic","command_revision":"receipt1","datetime":{"__ts":1000}}
+    rdata={"version":1,"owner":restore_owner,"digest":"a"*64,"transaction_id":"tx"}
+    profiledata={"_id":"main","user_id":restore_owner,"total_asset":90}
+    put("categories/food",f(**cdata),broot);put("accounts/cash",f(**adata),broot)
+    tf={k:v for k,v in tdata.items() if k!="datetime"}
+    tf=f(**tf);tf["datetime"]={"timestampValue":"1970-01-01T00:00:01Z"}
+    put("transactions/tx",tf,broot);put("ledger_command_receipts/receipt1",f(**rdata),broot)
+    put("asset_profiles/main",f(**profiledata),broot)
+    import base64,copy
+    png=bytes([137,80,78,71,13,10,26,10])+b"synthetic image fixture content for digest test"
+    iconid="b"*64; icondigest=hashlib.sha256(png).hexdigest()
+    fields=f(version=1,kind="account",format="png",digest=icondigest)
+    fields.update({"png":{"bytesValue":base64.b64encode(png).decode()},
+        "updated_at":{"timestampValue":"2026-01-01T00:00:00Z"}})
+    put("native_icon_assets/"+iconid,fields,broot)
+    icon={"id":iconid,"ref":"users/"+restore_owner+"/native_icon_assets/"+iconid,"kind":"account","format":"png",
+        "digest":icondigest,"size":len(png)}
+    names=["accounts","transactions","categories","budgets","shortcuts","asset_profiles","investment_pnl_logs",
+        "recurring","recurring_plans","recurring_executions","system_notifications","ledger_command_receipts"]
+    docs={name:[] for name in names}
+    for col,id,data in (("accounts","cash",adata),("transactions","tx",tdata),("categories","food",cdata),
+        ("asset_profiles","main",profiledata),("ledger_command_receipts","receipt1",rdata)):
+        docs[col].append({"id":id,"data":data})
+    manifest={"schema_version":3,"uid":restore_owner,"exported_at":"2026-01-01T00:00:00.000Z",
+        "snapshot_mode":"bounded_read_transaction","user":{"settings":{},"onboarding":{}},"collections":docs,
+        "icon_assets":[icon],"counts":{**{k:len(v) for k,v in docs.items()},"native_icon_assets":1}}
+    def fix_hash(m):
+        m.pop("manifest_hash",None)
+        digest=hashlib.sha256(json.dumps(m,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+        m["manifest_hash"]=digest
+        return m
+    fix_hash(manifest)
+    def preview_manifest(who=bkey,expect=True):
+        return invoke("previewBackupManifest",{"owner":restore_owner,"operation":"preview-backup"},who,expect)
+    def dryrun(m,who=bkey,expect=True):
+        return invoke("validateBackupManifest",{"owner":restore_owner,"operation":"validate-backup","manifest":m},who,expect)
+    snapshot=preview_manifest()
+    assert snapshot["status"]=="Valid" and snapshot["counts"]["ledger_command_receipts"]==1
+    assert snapshot["counts"]["native_icon_assets"]==1 and snapshot["totals"]["totalMinor"]==9000,snapshot
+    assert "collections" not in snapshot and "icon_assets" not in snapshot
+    assert dryrun(manifest)["status"]=="Valid"
+    dryrun(manifest,other,False)
+    altered=copy.deepcopy(manifest);altered["collections"]["accounts"][0]["data"]["balance"]=999
+    dryrun(altered,expect=False) # invalid integrity hash
+    altered=copy.deepcopy(manifest);altered["collections"]["accounts"][0]["data"]["user_id"]="other"
+    dryrun(fix_hash(altered),expect=False)
+    altered=copy.deepcopy(manifest);altered["counts"]["accounts"]=2
+    dryrun(fix_hash(altered),expect=False)
+    altered=copy.deepcopy(manifest);altered["collections"]["accounts"][0]["data"]["balance"]=90.001
+    dryrun(fix_hash(altered),expect=False)
+    altered=copy.deepcopy(manifest);altered["collections"]["transactions"][0]["data"]["account_id"]="unknown"
+    assert "accountReferenceReview" in dryrun(fix_hash(altered))["issues"]
+    altered=copy.deepcopy(manifest);altered["collections"]["ledger_command_receipts"]=[];altered["counts"]["ledger_command_receipts"]=0
+    review=dryrun(fix_hash(altered));assert review["status"]=="Review" and "missingLiveImmutableReceipt" in review["issues"]
+    altered=copy.deepcopy(manifest);altered["collections"]["ledger_command_receipts"][0]["data"]["digest"]="c"*64
+    conflict=dryrun(fix_hash(altered),expect=False);assert conflict["message"]=="immutableReceiptConflict"
+    altered=copy.deepcopy(manifest);altered["icon_assets"]=[];altered["counts"]["native_icon_assets"]=0
+    assert "missingLiveIconReference" in dryrun(fix_hash(altered))["issues"]
+    altered=copy.deepcopy(manifest);altered["icon_assets"][0]["ref"]="users/other/native_icon_assets/"+iconid
+    dryrun(fix_hash(altered),expect=False)
+    old={"schema_version":2,"uid":restore_owner,"exported_at":manifest["exported_at"],"user":manifest["user"],
+         "collections":{k:v for k,v in docs.items() if k!="ledger_command_receipts"}}
+    assert "legacyV2MissingReceiptsAndSnapshot" in dryrun(old)["issues"]
+    assert cash_minor("accounts/cash",bkey,broot)==9000
+    assert read("ledger_command_receipts/receipt1",bkey,broot)[1]["fields"]==f(**rdata)
+    assert read("transactions/tx",bkey,broot)[1]["fields"]["amount"]["integerValue"]=="10"
+    assert read("native_icon_assets/"+iconid,bkey,broot)[1]["fields"]["digest"]["stringValue"]==icondigest
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        reading=pool.submit(preview_manifest)
+        writing=pool.submit(rawpost,restore_owner,"parallel-post","parallel-tx","expense",100,"cash",who=bkey)
+        concurrent_snapshot=reading.result()
+        assert not writing.result()["replay"]
+    counts=concurrent_snapshot["counts"]
+    assert (counts["transactions"],counts["ledger_command_receipts"],concurrent_snapshot["totals"]["totalMinor"]) in ((1,1,9000),(2,2,8900))
+    assert cash_minor("accounts/cash",bkey,broot)==8900
+    print("PASS: actual bounded read-only manifest snapshot, counts/schema/owner/cents/references/hash/receipts/images, legacy Review, zero restore writes")
 if __name__=="__main__":main()

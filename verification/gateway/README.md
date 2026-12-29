@@ -97,3 +97,32 @@ and investment P/L references. More than 1000 records in any collection requires
 maintenance review, not assumed absence. Legacy standalone identity is never
 deleted; no live ledger normalization. Direct client account writes/deletes
 remain denied by candidate demo rules.
+## Maintenance-only backup/restore design (approved, read-only proof)
+Schema 3 manifest uses an owner-bound, bounded read-only Firestore transaction
+for accounts, transactions, categories, budget, shortcut/profile/investment,
+recurrence/notifications, immutable receipts, and owned native icon references.
+Hash covers canonical payload and counts; preview returns only hash, counts,
+issues and non-mixed derived totals, no raw ledger/receipt/icon data. Legacy
+schema 2 lacks receipt/snapshot/asset evidence and defaults Review. Dry-run
+validates exact collection/document IDs, owner, cent amounts, relationships,
+digest and live retained receipt/icon inventory. Missing current receipt/icon
+is Review; a different immutable receipt is a conflict. Existing historical
+relationships or unreviewed revisions are marked Review, not reconstructed.
+No backup restore/write endpoint is present.
+
+Maintainability and restore protocol: a full consistent snapshot beyond the
+bounded read transaction requires a verified server-side write freeze, not
+sequential client reads. Before a real maintenance restore, distribute gateway
+clients, reject legacy queued writes, freeze all writes and maintenance-
+affected reads (UI shows maintenance), verify a separate source rollback
+manifest and target hash/owner, explicit approval and lease. More than one
+Firestore transaction requires a durable per-operation journal of bounded
+100-entry batches with verified before/after content hashes. Every batch's
+changes and immutable receipt must commit together, then read-back/verify.
+Uncertain receipt must be checked before retry; unrelated change stops in
+Review. Rollback traverses only proven committed batches in reverse, verifies
+current after-image first, and releases maintenance only when full original
+hash matches. The pure maintenance simulator exercises 250 synthetic records,
+interruption before/after applies and rollback, replay, stale source/lease and
+conflict hold. It is not a Firestore restore implementation. Existing native
+local backup restore remains separate; no live production configuration or data.
