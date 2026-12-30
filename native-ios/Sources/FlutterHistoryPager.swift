@@ -46,6 +46,22 @@ struct FlutterHistoryPager {
         availability = .waiting;rows=[];hasNext=false;nextCursor=nil
         return request
     }
+    #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+    // DO page has an explicit server cursor rather than an extra 101st row.
+    mutating func acceptDO(_ expected:Request,currentOwner:String?,page:DOReadPage?) {
+        guard request==expected else{return}
+        guard currentOwner==expected.owner else{clear();return}
+        guard let page,page.rows.count<=Self.pageSize else{rows=[];availability = .unavailable;hasNext=false;nextCursor=nil;return}
+        var prior=expected.after
+        for row in page.rows {
+            guard row.key.uid==expected.owner,row.key.collection == .transactions,Self.validID(row.key.documentID),
+                  prior==nil || Self.before(prior!,row.key.documentID) else{rows=[];availability = .unavailable;hasNext=false;nextCursor=nil;return}
+            prior=row.key.documentID
+        }
+        guard page.nextAfter==nil || (page.rows.count==Self.pageSize && page.nextAfter==page.rows.last?.key.documentID) else{rows=[];availability = .unavailable;hasNext=false;nextCursor=nil;return}
+        rows=page.rows;availability = .verifiedPage;nextCursor=page.nextAfter;hasNext=nextCursor != nil
+    }
+    #endif
     mutating func accept(_ expected:Request, currentOwner:String?, cache:Bool,pending:Bool, observed:[FlutterReadRow]?) {
         guard request==expected else{return} // ignore late page/generation callbacks
         guard currentOwner==expected.owner else{clear();return}

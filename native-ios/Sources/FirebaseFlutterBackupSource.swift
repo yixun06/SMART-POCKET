@@ -111,7 +111,7 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     private let auth: Auth
     private let firestore: Firestore
     private let isolatedEmulator: Bool
-    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR
+    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR && !SMART_POCKET_DO_AUTHORITY_CANDIDATE
     private var fixtureOwner: String?
     private var fixtureGoogleSubject: String?
     #endif
@@ -211,7 +211,7 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     #endif
 
     func signOut() throws {
-        #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR
+        #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR && !SMART_POCKET_DO_AUTHORITY_CANDIDATE
         fixtureOwner = nil; fixtureGoogleSubject = nil
         #endif
         #if SMART_POCKET_PERSONAL_IOS || (DEBUG && targetEnvironment(simulator) && SMART_POCKET_LIVE_READ_TRIAL)
@@ -241,6 +241,9 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     /// Only explicit icon uploads call this method. No account/transaction
     /// fields, Flutter payload, or display names are sent.
     func uploadCustomIcons(_ assets: [Stage1IconAsset], ownerUID: String) async throws -> Int {
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        throw FlutterCloudBackupError.unavailable
+        #else
         guard currentUID == ownerUID else { throw FlutterCloudBackupError.sessionChanged }
         let selected = assets.filter { $0.png != nil }
         guard selected.count <= 256, Set(selected.map(\.stableKey)).count == selected.count,
@@ -268,11 +271,15 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
         try await batch.commit()
         guard currentUID == ownerUID else { throw FlutterCloudBackupError.sessionChanged }
         return selected.count
+        #endif
     }
 
     /// Targeted server-only reads for already existing local account/category
     /// identities; no cloud scan, unknown entities, or overwrite of local icons.
     func downloadMissingIcons(_ assets: [Stage1IconAsset], ownerUID: String) async throws -> [String: Data] {
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        throw FlutterCloudBackupError.unavailable
+        #else
         guard currentUID == ownerUID else { throw FlutterCloudBackupError.sessionChanged }
         let targets = assets.filter { $0.png == nil }
         guard targets.count <= 256, Set(targets.map(\.stableKey)).count == targets.count else {
@@ -305,6 +312,7 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
             result[asset.stableKey] = png
         }
         return result
+        #endif
     }
     #endif
 
@@ -318,8 +326,18 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     private var historyObservedAt:Date?
     private var readAuthHandle: AuthStateDidChangeListenerHandle?
     private var readObserver: ((FlutterReadProjection) -> Void)?
+    #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+    private var doState:DOReadState?
+    private var doTask:Task<Void,Never>?
+    private var foregroundPoll:Task<Void,Never>?
+    private var doRequest=UUID()
+    var doCurrentMode:HostedLedgerMode?{doState?.mode}
+    #endif
 
     func endFlutterReadTrial() {
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        foregroundPoll?.cancel();foregroundPoll=nil;doTask?.cancel();doTask=nil;doRequest=UUID();doState=nil
+        #endif
         readProjection.clear() // queued callbacks from old subscriptions are ignored
         for listener in readListeners { listener.remove() }
         readListeners.removeAll()
@@ -335,11 +353,15 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     func beginSharedLedgerRead(onUpdate: @escaping (FlutterReadProjection) -> Void) throws {
         guard !isolatedEmulator, let config = GoogleDeviceAcceptanceConfiguration.load(),
               currentUID == config.policy.expectedFirebaseUID else { throw FlutterCloudBackupError.sessionChanged }
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        try beginDORead(expectedUID:config.policy.expectedFirebaseUID,subject:config.policy.expectedGoogleProviderUID,onUpdate:onUpdate)
+        #else
         try beginRead(expectedUID: config.policy.expectedFirebaseUID,
                       expectedGoogleSubject: config.policy.expectedGoogleProviderUID, onUpdate: onUpdate)
+        #endif
     }
     #endif
-    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR
+    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_SHARED_GATEWAY_EMULATOR && !SMART_POCKET_DO_AUTHORITY_CANDIDATE
     /// Separate demo build only, using the very same shared collection listener.
     var sharedCommandDemoEnabled: Bool { verifiedDemoIdentity() != nil }
     private func verifiedDemoIdentity() -> GatewayIdentity? {
@@ -430,10 +452,25 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
               approved.bundleID==owner.bundleID,currentUID==owner.policy.expectedFirebaseUID else{return false}
         return auth.currentUser?.providerData.contains(where:{$0.providerID==GoogleAuthProvider.id && $0.uid==owner.policy.expectedGoogleProviderUID})==true
     }
-    func readHostedGatewayAccess()async->GatewayReviewAuthority?{await hostedSession()?.access()}
+    func readHostedGatewayAccess()async->GatewayReviewAuthority?{
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        guard let session=hostedSession(),let before=session.identity(),let old=doState,let fresh=await session.doState(),session.identity()==before,fresh==old else{scheduleDORefresh();return nil}
+        return .init(epoch:fresh.authorityEpoch,hostedBinding:session.release.binding(mode:fresh.mode))
+        #else
+        return await hostedSession()?.access()
+        #endif
+    }
     func hostedCommandService(journal:LiveGatewayJournal)throws->LiveGatewayCommandService{
         guard let session=hostedSession(),session.identity()?.uid==journal.owner else{throw FlutterCloudBackupError.sessionChanged}
         let client=SharedGatewayClient(identity:{session.identity()},verifiedToken:{try await session.token()},endpoint:.hosted(session.release))
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        return .init(client:client,journal:journal,actor:{session.identity()?.uid},refreshVerified:{[weak self] envelope in
+            guard let self,let before=session.identity(),let old=self.doState,let fresh=await session.doState(),session.identity()==before,
+                  fresh==old, envelope.hostedReviewedEpoch==fresh.authorityEpoch,
+                  envelope.hostedBinding==session.release.binding(mode:fresh.mode) else{self?.scheduleDORefresh();return false}
+            return true // exact command revisions are checked atomically by the sole DO authority
+        },onConfirmed:{[weak self] in if let self {self.scheduleDORefresh()}})
+        #else
         return .init(client:client,journal:journal,actor:{session.identity()?.uid},refreshVerified:{[weak self] envelope in
             guard let self,let before=session.identity(),let access=await session.access(),
                   access.matches(epoch:envelope.hostedReviewedEpoch,binding:envelope.hostedBinding) else{return false}
@@ -470,9 +507,10 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
                 return fresh.matches(epoch:envelope.hostedReviewedEpoch,binding:envelope.hostedBinding)
             }catch{return false}
         })
+        #endif
     }
     #endif
-    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_LIVE_READ_TRIAL
+    #if DEBUG && targetEnvironment(simulator) && SMART_POCKET_LIVE_READ_TRIAL && !SMART_POCKET_DO_AUTHORITY_CANDIDATE
     func beginFlutterReadTrial(expectedUID: String, expectedGoogleSubject: String,
                                onUpdate: @escaping (FlutterReadProjection) -> Void) throws {
         endFlutterReadTrial()
@@ -482,6 +520,90 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     #endif
 
 
+    #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+    func navigateHistory(next:Bool){
+        guard let state=doState,currentUID==state.owner,let request=historyPager.navigate(next:next) else{return}
+        let generation=readProjection.generation, ticket=UUID();doRequest=ticket;doTask?.cancel()
+        readProjection.acceptHistoryPage(generation:generation,currentUID:state.owner,ordinal:request.ordinal,hasPrevious:historyPager.hasPrevious,hasNext:false,availability:.waiting,rows:[],observedAt:nil)
+        readObserver?(readProjection)
+        doTask=Task{[weak self] in
+            guard let self,let session=self.hostedSession(),let identity=session.identity() else{return}
+            let page=await session.doReader().page(state:state,collection:.transactions,after:request.after,limit:100,timestamp:{Timestamp(seconds:$0,nanoseconds:$1)})
+            guard !Task.isCancelled,self.doRequest==ticket,self.readProjection.generation==generation,session.identity()==identity else{return}
+            self.historyPager.acceptDO(request,currentOwner:self.currentUID,page:page)
+            guard page != nil else{self.doInvalidate(generation:generation,owner:state.owner);return}
+            self.readProjection.acceptHistoryPage(generation:generation,currentUID:state.owner,ordinal:request.ordinal,hasPrevious:self.historyPager.hasPrevious,hasNext:self.historyPager.hasNext,availability:.serverObserved,rows:self.historyPager.rows,observedAt:.now)
+            self.readObserver?(self.readProjection)
+        }
+    }
+    private func beginDORead(expectedUID:String,subject:String,onUpdate:@escaping(FlutterReadProjection)->Void)throws{
+        endFlutterReadTrial()
+        guard currentUID==expectedUID,auth.currentUser?.providerData.contains(where:{$0.providerID==GoogleAuthProvider.id && $0.uid==subject})==true,
+              let generation=readProjection.start(owner:expectedUID) else{throw FlutterCloudBackupError.sessionChanged}
+        readObserver=onUpdate
+        readAuthHandle=auth.addStateDidChangeListener{[weak self] _,_ in
+            DispatchQueue.main.async {
+                guard let self,self.readProjection.generation==generation else{return}
+                if self.currentUID != expectedUID || self.auth.currentUser?.providerData.contains(where:{$0.providerID==GoogleAuthProvider.id && $0.uid==subject}) != true{self.endFlutterReadTrial()}
+            }
+        }
+        onUpdate(readProjection);scheduleDORefresh();setDOForeground(true)
+    }
+    // Free-tier conservative polling: one lightweight state read per 30s,
+    // only while the original shared screen is active; full refresh only if
+    // version changes. No background subscription or Firestore fallback.
+    func setDOForeground(_ active:Bool){
+        foregroundPoll?.cancel();foregroundPoll=nil
+        guard active,readProjection.owner != nil else{return}
+        foregroundPoll=Task{[weak self] in
+            while !Task.isCancelled {
+                do{try await Task.sleep(nanoseconds:30_000_000_000)}catch{return}
+                guard !Task.isCancelled,let self else{return}
+                guard let old=self.doState,let session=self.hostedSession(),let identity=session.identity() else{continue}
+                let fresh=await session.doState()
+                guard !Task.isCancelled,session.identity()==identity,self.doState==old else{continue}
+                if let fresh,fresh != old {self.scheduleDORefresh()}
+                else if fresh==nil {self.doInvalidate(generation:self.readProjection.generation,owner:old.owner)}
+            }
+        }
+    }
+    func scheduleDORefresh(){
+        guard let owner=readProjection.owner,currentUID==owner else{return}
+        let generation=readProjection.generation,ticket=UUID();doRequest=ticket;doTask?.cancel()
+        doInvalidate(generation:generation,owner:owner)
+        doTask=Task{[weak self] in guard let self else{return};await self.reloadDO(generation:generation,owner:owner,ticket:ticket)}
+    }
+    private func doInvalidate(generation:UUID,owner:String){
+        guard readProjection.generation==generation,currentUID==owner else{return}
+        doState=nil;historyPager.clear()
+        for c in FlutterReadCollection.allCases{readProjection.accept(generation:generation,currentUID:owner,collection:c,cache:false,pending:false,rows:nil,observedAt:.now)}
+        readObserver?(readProjection)
+    }
+    private func reloadDO(generation:UUID,owner:String,ticket:UUID)async{
+        guard let session=hostedSession(),let identity=session.identity(),let state=await session.doState() else{if doRequest==ticket{doInvalidate(generation:generation,owner:owner)};return}
+        let reader=session.doReader()
+        func current()->Bool{!Task.isCancelled && doRequest==ticket && readProjection.generation==generation && session.identity()==identity}
+        guard current(),state.owner==owner else{return}
+        guard await reader.profile(state:state) != nil,current() else{if current(){doInvalidate(generation:generation,owner:owner)};return}
+        var next=readProjection
+        for c in FlutterReadCollection.allCases where c != .transactions {
+            var all:[FlutterReadRow]=[],cursor:String?=nil
+            repeat {
+                guard current(),let page=await reader.page(state:state,collection:c,after:cursor,limit:100,timestamp:{Timestamp(seconds:$0,nanoseconds:$1)}),current() else{if current(){doInvalidate(generation:generation,owner:owner)};return}
+                all+=page.rows;cursor=page.nextAfter
+                if all.count>FlutterReadProjection.cap || (all.count==FlutterReadProjection.cap && cursor != nil){doInvalidate(generation:generation,owner:owner);return}
+            }while cursor != nil
+            next.accept(generation:generation,currentUID:owner,collection:c,cache:false,pending:false,rows:all,observedAt:.now)
+        }
+        guard current(),let first=await reader.page(state:state,collection:.transactions,after:nil,limit:100,timestamp:{Timestamp(seconds:$0,nanoseconds:$1)}),current(),
+              await reader.state()==state,current() else{if current(){doInvalidate(generation:generation,owner:owner)};return}
+        guard let page=historyPager.start(owner:owner) else{return}
+        historyPager.acceptDO(page,currentOwner:owner,page:first)
+        next.acceptHistoryPage(generation:generation,currentUID:owner,ordinal:1,hasPrevious:false,hasNext:historyPager.hasNext,availability:.serverObserved,rows:historyPager.rows,observedAt:.now)
+        // Publish atomically only after every page shares the same snapshot and mode.
+        doState=state;readProjection=next;readObserver?(next)
+    }
+    #else
     func navigateHistory(next:Bool) {
         guard let subject=historySubject,let owner=readProjection.owner,currentUID==owner,
               auth.currentUser?.providerData.contains(where:{$0.providerID==GoogleAuthProvider.id && $0.uid==subject})==true,
@@ -575,9 +697,13 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
         }
         onUpdate(readProjection)
     }
+    #endif // DO candidate vs legacy Firestore adapter
     #endif
 
     func latestBackup() async throws -> FlutterCloudBackupDocument? {
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        throw FlutterCloudBackupError.unavailable
+        #else
         guard let uid = currentUID, !uid.isEmpty, !uid.contains("/") else {
             throw FlutterCloudBackupError.sessionChanged
         }
@@ -588,6 +714,7 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
             throw FlutterCloudBackupError.invalidBackup
         }
         return result.documents.first.map { FlutterCloudBackupDocument(id: $0.documentID, fields: $0.data()) }
+        #endif
     }
 }
 #endif

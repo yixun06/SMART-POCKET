@@ -10,13 +10,20 @@ struct HostedGatewayRelease: Equatable {
     let appID: String
     let bundleID: String
     let releaseID: String
+    static var currentContract:String {
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        return "ledger-authority-do-v1"
+        #else
+        return "ledger-authority-worker-v1"
+        #endif
+    }
     static func load(_ data: Data?, sdkProject: String?, sdkAppID: String?, actualBundleID: String?) -> Self? {
         guard let data, data.count <= 8_192,
               let fields = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String:Any],
               Set(fields.keys) == ["Schema","Enabled","Contract","ProjectID","WorkerOrigin","FirebaseAppID","BundleID","ReleaseID"],
               let schema=fields["Schema"] as? NSNumber,CFGetTypeID(schema) != CFBooleanGetTypeID(),schema.doubleValue==1,
               let enabled=fields["Enabled"] as? NSNumber,CFGetTypeID(enabled)==CFBooleanGetTypeID(),enabled.boolValue,
-              fields["Contract"] as? String == "ledger-authority-worker-v1",
+              fields["Contract"] as? String == Self.currentContract,
               let project = fields["ProjectID"] as? String, project == sdkProject,
               project.range(of: "^[a-z][a-z0-9-]{4,28}[a-z0-9]$", options: .regularExpression) != nil,
               !project.hasPrefix("demo-"),
@@ -51,7 +58,7 @@ struct HostedGatewayRelease: Equatable {
         return components?.url
     }
     func binding(mode: HostedLedgerMode) -> HostedLedgerBinding {
-        .init(projectID:projectID,region:nil,appID:appID,releaseID:releaseID,mode:mode,workerOrigin:workerOrigin,contract:"ledger-authority-worker-v1")
+        .init(projectID:projectID,region:nil,appID:appID,releaseID:releaseID,mode:mode,workerOrigin:workerOrigin,contract:Self.currentContract)
     }
 
 }
@@ -87,7 +94,7 @@ struct HostedLedgerBinding: Codable,Equatable {
         guard Self.allowedRoutes.contains(route) else{return false}
         // Old Functions journal rows remain valid for inspection but cannot
         // match the new Worker endpoint binding. New rows bind exact origin.
-        if let workerOrigin {guard region==nil,contract=="ledger-authority-worker-v1",HostedGatewayRelease.validOrigin(workerOrigin) else{return false}}
+        if let workerOrigin {guard region==nil,["ledger-authority-worker-v1","ledger-authority-do-v1"].contains(contract ?? ""),HostedGatewayRelease.validOrigin(workerOrigin) else{return false}}
         else {guard let region,!region.isEmpty,contract==nil else{return false}}
         switch route {
         case "previewLazyLedger","submitLazyLedger","submitShortcutLazyLedger":return mode == .lazy

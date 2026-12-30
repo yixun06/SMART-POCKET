@@ -58,7 +58,17 @@ extension HostedGatewayRelease {
         else{return nil}
         return current
     }
+    #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+    func doReader()->DOHostedReadClient{
+        .init(release:release,identity:{[weak self] in self?.identity()},verifiedToken:{[weak self] in try await self?.token()})
+    }
+    func doState()async->DOReadState?{await doReader().state()}
+    #endif
     func access()async->GatewayReviewAuthority? {
+        #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+        guard let state=await doState() else{return nil}
+        return .init(epoch:state.authorityEpoch,hostedBinding:release.binding(mode:state.mode))
+        #else
         guard let before=identity() else{return nil}
         do {
             let authority=try await firestore.collection("ledger_authority").document(before.uid).getDocument(source:.server)
@@ -69,6 +79,7 @@ extension HostedGatewayRelease {
                   let profile=root.data() else{return nil}
             return .verified(epoch:epoch,hostedRelease:release,profile:profile)
         } catch{return nil}
+        #endif
     }
     func token()async throws->GatewayToken? {
         guard let before=identity(),let user=auth.currentUser,let app=auth.app,

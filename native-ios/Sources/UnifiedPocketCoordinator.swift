@@ -30,10 +30,15 @@ struct UnifiedPocketReview: Identifiable {
     func start(source:FirebaseFlutterBackupSource,uid:String,directory:URL)async {
         markSelected();self.source=source
         do {
-            try source.beginSharedLedgerRead{[weak self] p in
+            try source.beginSharedLedgerRead{[weak self,weak source] p in
                 guard let self else{return};self.projection=p
                 self.presentation=p.owner==uid ? .project(p,owner:uid):nil
+                #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+                self.lazy=source?.doCurrentMode.map{$0 == .lazy}
+                self.status=source?.doCurrentMode==nil ? "DO snapshot unavailable; refresh before posting.":"Shared DO snapshot verified; confirm all commands online"
+                #else
                 self.status=p.owner==uid ? "Shared server page; confirm all commands online":"Shared ledger locked"
+                #endif
             }
             gateway=try source.hostedCommandService(journal:.init(url:directory.appendingPathComponent("SmartPocketHostedCloudCommands",isDirectory:true).appendingPathComponent("journal.json"),owner:uid))
             drafts=LiveLedgerDraftStore(fileURL:directory.appendingPathComponent("SmartPocketUnifiedDrafts",isDirectory:true).appendingPathComponent("drafts.json"),ownerUID:uid)
@@ -42,6 +47,10 @@ struct UnifiedPocketReview: Identifiable {
         } catch {status="Shared authorization unavailable; local ledger is not used";lazy=nil}
     }
     func page(next:Bool){source?.navigateHistory(next:next)}
+    #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+    func refreshDO(){source?.scheduleDORefresh()}
+    func setDOForeground(_ active:Bool){source?.setDOForeground(active);if active{source?.scheduleDORefresh()}}
+    #endif
     private func refreshPending(){
         guard let source else{return}
         do {
@@ -347,6 +356,10 @@ struct UnifiedPocketReview: Identifiable {
     }
     #else
     func page(next:Bool){}
+    #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+    func refreshDO(){}
+    func setDOForeground(_ active:Bool){}
+    #endif
     func saveDraft(_ entry:PocketEntry)->String?{"Shared gateway disabled."}
     func prepareDelete(_ entry:PocketEntry)async->Result<UnifiedPocketReview,UnifiedPocketFailure>{.failure(.init("Shared gateway disabled."))}
     func prepareAccountOpening(_ account:PocketSecondaryAccount,note:String)async->Result<UnifiedPocketReview,UnifiedPocketFailure>{.failure(.init("Shared gateway disabled."))}

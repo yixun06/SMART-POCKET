@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Disabled illustrative contract; not bundled, not real production configuration. -->
+<plist version="1.0"><dict>
+  <key>Schema</key><integer>1</integer>
+  <key>Enabled</key><false/>
+  <key>Contract</key><string>ledger-authority-do-v1</string>
+  <key>ProjectID</key><string>approved-project-required</string>
+  <key>WorkerOrigin</key><string>https://approved-worker.example.invalid</string>
+  <key>FirebaseAppID</key><string>approved-app-required</string>
+  <key>BundleID</key><string>approved-bundle-required</string>
+  <key>ReleaseID</key><string>approved-release-required</string>
+</dict></plist>

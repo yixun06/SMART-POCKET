@@ -704,7 +704,7 @@ private struct PersonalPocketRoot: View {
             onProfileSave: saveProfileName,
             shared: unified.selected ? unified:nil
         )
-        .safeAreaInset(edge:.top){if unified.selected{Text("Backup export is the preserved old local archive only. Shared restore and settings changes remain disabled until verified.").font(.caption).padding(6)}}
+        .safeAreaInset(edge:.top){if unified.selected{Text("Backup export is the preserved old local archive only. Shared backup/restore, custom icon sync and settings changes remain unavailable until verified.").font(.caption).padding(6)}}
     }
 
     var body: some View {
@@ -769,9 +769,19 @@ private struct PersonalPocketRoot: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && !unified.selected && ledger != nil && personalStore == nil { _ = runRecurring() }
+            #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+            if unified.selected {unified.setDOForeground(phase == .active)}
+            #endif
         }
         .safeAreaInset(edge: .top) {
-            if unified.selected {Text(unified.status+" · Pending: "+String(unified.pendingCount)).font(.caption).padding(6)}
+            if unified.selected {
+                HStack{
+                    Text(unified.status+" · Pending: "+String(unified.pendingCount)).font(.caption)
+                    #if SMART_POCKET_DO_AUTHORITY_CANDIDATE
+                    Button("Refresh"){unified.refreshDO()}.font(.caption)
+                    #endif
+                }.padding(6)
+            }
             if let storageError { Text(storageError).font(.footnote).foregroundStyle(.white).padding(8).frame(maxWidth: .infinity).background(Color.red) }
         }
         .disabled(storageError != nil)

@@ -1,0 +1,39 @@
+include:
+  - project.yml
+name: SmartPocketFirebaseDOAuthorityCandidate
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk.git
+    exactVersion: 13.3.0
+  GoogleSignIn:
+    url: https://github.com/google/GoogleSignIn-iOS.git
+    exactVersion: 10.1.0
+targets:
+  SmartPocketNative:
+    info:
+      path: LocalFirebase/GoogleDevice-Info.plist
+      properties:
+        CFBundleDisplayName: Smart Pocket
+        FirebaseAppDelegateProxyEnabled: false
+        FirebaseAppCheckTokenAutoRefreshEnabled: false
+        UILaunchScreen: {}
+    dependencies:
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+      - package: Firebase
+        product: FirebaseAppCheck
+      - package: GoogleSignIn
+        product: GoogleSignIn
+      - package: GoogleSignIn
+        product: GoogleSignInSwift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SMART_POCKET_FIREBASE_BACKUP SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE SMART_POCKET_PERSONAL_IOS SMART_POCKET_HOSTED_GATEWAY_CANDIDATE SMART_POCKET_DO_AUTHORITY_CANDIDATE"
+        OTHER_LDFLAGS: "$(inherited) -ObjC"
+        ENABLE_DEBUG_DYLIB: NO
+        CODE_SIGN_ENTITLEMENTS: LocalFirebase/HostedGateway.entitlements

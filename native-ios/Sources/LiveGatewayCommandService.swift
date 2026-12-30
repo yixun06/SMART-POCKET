@@ -234,6 +234,7 @@ struct LiveGatewayJournal {
     let journal: LiveGatewayJournal
     let actor: () -> String?
     let refreshVerified: (GatewayEnvelope) async -> Bool
+    var onConfirmed:(()->Void)?=nil
     func execute(_ envelope: GatewayEnvelope, confirmed: Bool) async -> GatewayResult {
         guard confirmed, actor()==envelope.owner, envelope.isValid else {return .init(outcome:.blocked,reason:"reviewOnlineOrOwner")}
         guard await refreshVerified(envelope),actor()==envelope.owner else {return .init(outcome:.blocked,reason:"serverUnavailable")}
@@ -246,7 +247,7 @@ struct LiveGatewayJournal {
         let result=await client.submit(envelope,onlineVerified:true,userConfirmed:true)
         guard actor()==envelope.owner else {return .init(outcome:.unknown,reason:"sessionChanged")}
         if result.outcome == .accepted || result.outcome == .replay {
-            do {try journal.mark(envelope.id,state:.confirmed,actor:actor())}
+            do {try journal.mark(envelope.id,state:.confirmed,actor:actor());onConfirmed?()}
             catch {return .init(outcome:.unknown,reason:"checkReceipt")}
         } else if result.outcome == .rejected && result.reason != "authorization" {
             // A previously unknown request must not be blindly edited. Rejected
