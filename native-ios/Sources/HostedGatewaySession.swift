@@ -1,0 +1,83 @@
+#if SMART_POCKET_PERSONAL_IOS && SMART_POCKET_HOSTED_GATEWAY_CANDIDATE && canImport(FirebaseAppCheck)
+import Foundation
+import FirebaseCore
+import FirebaseAuth
+import FirebaseFirestore
+import FirebaseAppCheck
+import DeviceCheck
+
+// Only a signed app using the explicitly reviewed production App Attest
+// entitlement may obtain hosted command authorization. No debug provider or
+// DeviceCheck fallback is silently enabled.
+final class HostedAppAttestProviderFactory:NSObject,AppCheckProviderFactory {
+    let approved:HostedGatewayRelease?
+    init(approved:HostedGatewayRelease?){self.approved=approved}
+    func createProvider(with app:FirebaseApp)->AppCheckProvider? {
+        #if targetEnvironment(simulator)
+        return nil
+        #else
+        guard let approved,app.options.projectID==approved.projectID,app.options.googleAppID==approved.appID,
+              Bundle.main.bundleIdentifier==approved.bundleID,DCAppAttestService.shared.isSupported else{return nil}
+        return AppAttestProvider(app:app)
+        #endif
+    }
+}
+
+extension HostedGatewayRelease {
+    static func approved(options:FirebaseOptions)->Self? {
+        #if targetEnvironment(simulator)
+        return nil
+        #else
+        guard let url=Bundle.main.url(forResource:"HostedLedgerGateway",withExtension:"plist"),
+              let bytes=try? Data(contentsOf:url) else{return nil}
+        return load(bytes,sdkProject:options.projectID,sdkAppID:options.googleAppID,actualBundleID:Bundle.main.bundleIdentifier)
+        #endif
+    }
+}
+
+/// This adapter never signs in an account, changes its mode, writes Firestore,
+/// records tokens, or enables a deployed route. It only leases fresh evidence
+/// for the already verified owner and current session generation.
+@MainActor final class HostedGatewaySession {
+    let release:HostedGatewayRelease
+    let auth:Auth
+    let firestore:Firestore
+    let expectedUID:String
+    let expectedGoogleUID:String
+    let currentReadIdentity:()->GatewayIdentity?
+    init(release:HostedGatewayRelease,auth:Auth,firestore:Firestore,expectedUID:String,expectedGoogleUID:String,currentReadIdentity:@escaping()->GatewayIdentity?){
+        self.release=release;self.auth=auth;self.firestore=firestore;self.expectedUID=expectedUID
+        self.expectedGoogleUID=expectedGoogleUID;self.currentReadIdentity=currentReadIdentity
+    }
+    func identity()->GatewayIdentity? {
+        guard let current=currentReadIdentity(),current.uid==expectedUID,
+              let app=auth.app,app.options.projectID==release.projectID,app.options.googleAppID==release.appID,
+              Bundle.main.bundleIdentifier==release.bundleID,
+              let user=auth.currentUser,!user.isAnonymous,user.uid==expectedUID,
+              user.providerData.contains(where:{$0.providerID==GoogleAuthProvider.id && $0.uid==expectedGoogleUID})
+        else{return nil}
+        return current
+    }
+    func access()async->GatewayReviewAuthority? {
+        guard let before=identity() else{return nil}
+        do {
+            let authority=try await firestore.collection("ledger_authority").document(before.uid).getDocument(source:.server)
+            guard identity()==before,authority.exists,!authority.metadata.isFromCache,!authority.metadata.hasPendingWrites,
+                  let control=authority.data(),let epoch=GatewayAuthority.gatewayEpoch(control) else{return nil}
+            let root=try await firestore.collection("users").document(before.uid).getDocument(source:.server)
+            guard identity()==before,root.exists,!root.metadata.isFromCache,!root.metadata.hasPendingWrites,
+                  let profile=root.data() else{return nil}
+            return .verified(epoch:epoch,hostedRelease:release,profile:profile)
+        } catch{return nil}
+    }
+    func token()async throws->GatewayToken? {
+        guard let before=identity(),let user=auth.currentUser,let app=auth.app,
+              let check=AppCheck.appCheck(app:app) else{return nil}
+        let authToken=try await user.getIDToken()
+        guard identity()==before,!authToken.isEmpty else{return nil}
+        let attested=try await check.token(forcingRefresh:false)
+        guard identity()==before,!attested.token.isEmpty,attested.expirationDate>Date() else{return nil}
+        return .init(identity:before,value:authToken,appCheck:attested.token)
+    }
+}
+#endif

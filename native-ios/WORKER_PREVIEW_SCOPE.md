@@ -1,0 +1,3 @@
+# Isolated, unsigned iOS SDK acceptance preview
+
+Original native app source, tests and resources copied exactly from integrated source revision 8aed5c024866056e5168f27bb06974b5763c9b73. This branch only builds an unsigned, distinct com.yixun.smartpocket.workeruatpreview app with Firebase and Google SDKs linked and no real Firebase plist, user ID, Worker configuration, signing credential or financial record. Original SwiftUI synthetic simulator smoke uses its existing Stage1 isolated test fixture; it is not a real Google sign-in or hosted Worker acceptance. Do not install over the original app. No release, on-device signing, live deployment or database mutation is performed.
