@@ -1,0 +1,57 @@
+name: Smart Pocket isolated Google DO UAT iOS SDK preview
+on:
+  push:
+    branches: [preview/do-google-ios-uat-a89bc78]
+permissions:
+  contents: read
+jobs:
+  unsigned-sdk-preview:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native-ios
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: DO snapshot read protocol synthetic contract (Mac Swift)
+        run: |
+          set -euo pipefail
+          xcrun swiftc -swift-version 5 -D SMART_POCKET_DO_AUTHORITY_CANDIDATE Sources/HostedGatewayAuthorization.swift Sources/SharedLedgerCommandContract.swift Sources/SharedGatewayClient.swift Sources/LiveGatewayCommandService.swift Sources/FlutterReadProjection.swift Sources/DOHostedReadClient.swift Sources/FlutterHistoryPager.swift ../verification/gateway/native_do_snapshot_proof.swift -o "$RUNNER_TEMP/do-snapshot-proof"
+          "$RUNNER_TEMP/do-snapshot-proof"
+      - name: Isolated Google DO UAT pin proof (Mac Swift; no network)
+        run: |
+          set -euo pipefail
+          xcrun swiftc -swift-version 5 -D SMART_POCKET_DO_AUTHORITY_CANDIDATE -D SMART_POCKET_NATIVE_DO_UAT_ONLY Sources/NativeDOUATPolicy.swift Sources/HostedGatewayAuthorization.swift ../verification/gateway/native_do_google_uat_policy_proof.swift -o "$RUNNER_TEMP/do-google-uat-pin-proof"
+          "$RUNNER_TEMP/do-google-uat-pin-proof"
+      - name: Build exact hosted SDK candidate unsigned
+        run: |
+          set -euo pipefail
+          python3 ../.github/scripts/check-swift-utf8.py
+          mkdir -p LocalFirebase
+          test ! -f LocalFirebase/GoogleService-Info.plist
+          test ! -f LocalFirebase/GoogleDeviceAcceptance.plist
+          test ! -f LocalFirebase/HostedLedgerGateway.plist
+          brew install xcodegen
+          xcodegen generate --spec project-firebase-do-google-uat.yml
+          xcodebuild -project SmartPocketFirebaseDOGoogleUAT.xcodeproj -scheme SmartPocketNative -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/do-device-build" PRODUCT_BUNDLE_IDENTIFIER=com.yixun.smartpocket.douatpreview CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" build
+          app="$RUNNER_TEMP/do-device-build/Build/Products/Debug-iphoneos/SmartPocketNative.app"
+          test -d "$app"
+          test ! -f "$app/embedded.mobileprovision"
+          test ! -f "$app/GoogleService-Info.plist"
+          test ! -f "$app/GoogleDeviceAcceptance.plist"
+          test ! -f "$app/HostedLedgerGateway.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist" | grep -Fx com.yixun.smartpocket.douatpreview
+          mkdir -p "$RUNNER_TEMP/do-artifact/Payload"
+          cp -R "$app" "$RUNNER_TEMP/do-artifact/Payload/"
+          cd "$RUNNER_TEMP/do-artifact"
+          ditto -c -k --sequesterRsrc --keepParent Payload SmartPocketDOGoogleUATUnsignedPreview.ipa
+          shasum -a 256 SmartPocketDOGoogleUATUnsignedPreview.ipa > SHA256SUMS
+          echo a89bc7890e6abe6d195e2a7f219cf54b76c25f4a > SOURCE_COMMIT
+          rm -rf Payload
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smart-pocket-do-google-uat-unsigned-preview
+          path: ${{ runner.temp }}/do-artifact/
+          retention-days: 3

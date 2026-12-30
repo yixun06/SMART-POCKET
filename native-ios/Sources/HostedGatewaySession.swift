@@ -17,8 +17,19 @@ final class HostedAppAttestProviderFactory:NSObject,AppCheckProviderFactory {
         return nil
         #else
         guard let approved,app.options.projectID==approved.projectID,app.options.googleAppID==approved.appID,
-              Bundle.main.bundleIdentifier==approved.bundleID,DCAppAttestService.shared.isSupported else{return nil}
+              Bundle.main.bundleIdentifier==approved.bundleID else{return nil}
+        #if DEBUG && SMART_POCKET_NATIVE_DO_UAT_ONLY && SMART_POCKET_DO_UAT_DEBUG_APP_CHECK
+        // Isolated synthetic test only. The official SDK generates a device-local
+        // debug token; it must be explicitly registered for this exact UAT app.
+        // No token is stored in project source, bundled plist or build arguments.
+        // The isolated Worker still verifies real Firebase Auth and AppCheck JWTs.
+        guard NativeDOUATPolicy.allowsRelease(project:approved.projectID,app:approved.appID,bundle:approved.bundleID,
+                                             origin:approved.workerOrigin,release:approved.releaseID) else{return nil}
+        return AppCheckDebugProvider(app:app)
+        #else
+        guard DCAppAttestService.shared.isSupported else{return nil}
         return AppAttestProvider(app:app)
+        #endif
         #endif
     }
 }

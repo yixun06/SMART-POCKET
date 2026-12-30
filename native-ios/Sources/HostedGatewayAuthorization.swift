@@ -33,6 +33,10 @@ struct HostedGatewayRelease: Equatable {
               let release = fields["ReleaseID"] as? String,
               release.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) != nil
         else { return nil }
+        #if SMART_POCKET_NATIVE_DO_UAT_ONLY
+        guard NativeDOUATPolicy.allowsRelease(project:project,app:appID,bundle:bundleID,origin:origin,release:release)
+        else{return nil}
+        #endif
         return .init(projectID:project,workerOrigin:origin,appID:appID,bundleID:bundleID,releaseID:release)
     }
     // Signed bundled config only. A canonical HTTPS DNS origin, never a

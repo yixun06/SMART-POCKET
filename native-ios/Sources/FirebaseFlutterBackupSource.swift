@@ -17,7 +17,11 @@ import GoogleSignIn
 @MainActor
 final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
     private static var shared: FirebaseFlutterBackupSource?
+    #if SMART_POCKET_NATIVE_DO_UAT_ONLY
+    private static let liveProject = NativeDOUATPolicy.projectID
+    #else
     private static let liveProject = "smart-pocket-a58e0"
+    #endif
     private static let demoProject = "demo-smart-pocket"
 
     private static var emulatorRequested: Bool {
@@ -40,6 +44,10 @@ final class FirebaseFlutterBackupSource: FlutterCloudBackupSource {
         guard let path = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
               let options = FirebaseOptions(contentsOfFile: path),
               options.projectID == liveProject, Bundle.main.bundleIdentifier == options.bundleID else { return nil }
+        #if SMART_POCKET_NATIVE_DO_UAT_ONLY
+        guard NativeDOUATPolicy.allowsFirebase(project:options.projectID,app:options.googleAppID,bundle:options.bundleID)
+        else{return nil}
+        #endif
         #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE
         guard let config = GoogleDeviceAcceptanceConfiguration.load(), config.bundleID == options.bundleID,
               config.googleAppID == options.googleAppID else { return nil }

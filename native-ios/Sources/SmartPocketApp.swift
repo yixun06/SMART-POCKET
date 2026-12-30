@@ -167,7 +167,11 @@ private struct PersonalPocketRoot: View {
                 NavigationStack {
                     Form {
                         Section {
+                            #if SMART_POCKET_NATIVE_DO_UAT_ONLY
+                            Text("Independent Smart Pocket UAT. Sign in with your approved Google account to access synthetic test records only. Your real ledger is not connected.")
+                            #else
                             Text("Sign in with your existing Google account to access your private Smart Pocket ledger. Shared sync requires verification.")
+                            #endif
                             if uid == nil {
                                 #if SMART_POCKET_GOOGLE_DEVICE_ACCEPTANCE && canImport(GoogleSignInSwift)
                                 GoogleSignInButton(scheme: .light, style: .wide, action: signIn)
@@ -205,6 +209,11 @@ private struct PersonalPocketRoot: View {
                 }
             }
         }
+        #if SMART_POCKET_NATIVE_DO_UAT_ONLY
+        .safeAreaInset(edge:.top) {
+            Text("SYNTHETIC UAT · NOT YOUR REAL LEDGER").font(.caption.bold()).foregroundStyle(PocketPalette.negative).padding(5)
+        }
+        #endif
         .overlay {
             if scenePhase != .active { Color(uiColor: .systemBackground).ignoresSafeArea().accessibilityHidden(true) }
         }

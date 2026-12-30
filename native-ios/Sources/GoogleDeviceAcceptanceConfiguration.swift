@@ -21,12 +21,10 @@ struct GoogleDeviceAcceptanceConfiguration {
         }
         guard let firebase = plist("GoogleService-Info"), let acceptance = plist("GoogleDeviceAcceptance"),
               let bundleID = Bundle.main.bundleIdentifier,
-              bundleID == "com.yixun.smartpocket.nativepreview" ||
-                bundleID.range(of: #"^XTL-[A-Z0-9]{10}\.com\.yixun\.smartpocket\.nativepreview$"#, options: .regularExpression) != nil,
-              firebase["PROJECT_ID"] as? String == "smart-pocket-a58e0",
+              let projectID = firebase["PROJECT_ID"] as? String,
               firebase["BUNDLE_ID"] as? String == bundleID,
               acceptance["BundleID"] as? String == bundleID,
-              acceptance["ProjectID"] as? String == "smart-pocket-a58e0",
+              acceptance["ProjectID"] as? String == projectID,
               let appID = firebase["GOOGLE_APP_ID"] as? String,
               !appID.isEmpty, acceptance["GoogleAppID"] as? String == appID,
               let clientID = firebase["CLIENT_ID"] as? String, clientID.hasSuffix(".apps.googleusercontent.com"),
@@ -38,8 +36,19 @@ struct GoogleDeviceAcceptanceConfiguration {
               let subject = acceptance["ExpectedGoogleProviderUID"] as? String,
               let policy = try? GoogleDeviceAcceptancePolicy(expectedFirebaseUID: uid, expectedGoogleProviderUID: subject)
         else { return nil }
+        #if SMART_POCKET_NATIVE_DO_UAT_ONLY
+        guard NativeDOUATPolicy.allowsFirebase(project:projectID,app:appID,bundle:bundleID),
+              acceptance["EnableNativeIconSync"] as? Bool != true else{return nil}
+        return Self(clientID:clientID,callbackScheme:scheme,googleAppID:appID,bundleID:bundleID,policy:policy,
+                    nativeIconSyncEnabled:false)
+        #else
+        guard projectID == "smart-pocket-a58e0",
+              (bundleID == "com.yixun.smartpocket.nativepreview" ||
+               bundleID.range(of:#"^XTL-[A-Z0-9]{10}\.com\.yixun\.smartpocket\.nativepreview$"#,options:.regularExpression) != nil)
+        else{return nil}
         return Self(clientID: clientID, callbackScheme: scheme, googleAppID: appID, bundleID: bundleID, policy: policy,
                     nativeIconSyncEnabled: acceptance["EnableNativeIconSync"] as? Bool == true)
+        #endif
     }
 
     @MainActor static func presentingController() -> UIViewController? {
